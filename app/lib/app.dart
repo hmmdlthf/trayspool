@@ -4,7 +4,10 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import 'core/core.dart';
+import 'pages/history_page.dart';
+import 'pages/printers_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/sites_page.dart';
 
 /// Starts the core again; returns why it still could not start, or null once it has.
 typedef StartCore = Future<String?> Function();
@@ -102,9 +105,9 @@ class _HomeShellState extends State<HomeShell> {
           const VerticalDivider(width: 1),
           Expanded(
             child: switch (_page) {
-              0 => const _Placeholder('Printers'),
-              1 => const _Placeholder('Sites'),
-              2 => const _Placeholder('History'),
+              0 => PrintersPage(core: widget.core),
+              1 => SitesPage(core: widget.core),
+              2 => HistoryPage(core: widget.core),
               _ => SettingsPage(
                 core: widget.core,
                 startFailure: _startFailure,
@@ -114,20 +117,6 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// A page that comes in a later task.
-class _Placeholder extends StatelessWidget {
-  const _Placeholder(this.title);
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Text(title, style: Theme.of(context).textTheme.headlineSmall),
     );
   }
 }

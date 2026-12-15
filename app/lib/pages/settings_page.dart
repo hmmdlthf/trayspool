@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core.dart';
+import 'notice_banner.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
@@ -161,7 +162,7 @@ class _SettingsPageState extends State<SettingsPage> {
         Text('Settings', style: theme.textTheme.headlineSmall),
         const SizedBox(height: 16),
         if (stopped != null)
-          _Banner(
+          NoticeBanner(
             text: stopped,
             color: theme.colorScheme.errorContainer,
             icon: Icons.error_outline,
@@ -173,7 +174,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 : null,
           ),
         if (warning != null)
-          _Banner(
+          NoticeBanner(
             text: warning,
             color: theme.colorScheme.tertiaryContainer,
             icon: Icons.warning_amber_outlined,
@@ -223,37 +224,4 @@ String updateLine(Map<String, dynamic> u) {
     'error' => "Can't check for updates: $error",
     _ => 'TraySpool is up to date',
   };
-}
-
-class _Banner extends StatelessWidget {
-  const _Banner({
-    required this.text,
-    required this.color,
-    required this.icon,
-    this.action,
-  });
-
-  final String text;
-  final Color color;
-  final IconData icon;
-  final Widget? action;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      color: color,
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: [
-            Icon(icon),
-            const SizedBox(width: 12),
-            Expanded(child: Text(text)),
-            ?action,
-          ],
-        ),
-      ),
-    );
-  }
 }
