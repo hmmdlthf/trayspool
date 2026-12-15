@@ -40,8 +40,11 @@ and 6. The public contract is `docs/PROTOCOL.md`. The core's ledger,
 **Where things are tested**
 - Linux: every Go package, except `winspool`'s Windows files, `autostart`, the cgo export and the launcher.
 - Windows-only Go code must still pass `GOOS=windows go vet ./...` on Linux.
-- Steps marked **(Windows)** run on Windows 10/11 x64, either in the `windows` CI job (Task 13) or on a
-  Windows PC. Their result goes in the task report. They never block the Linux steps.
+- Steps marked **(Windows)** run on the owner's Windows 10/11 x64 PC, not on the build machine. The
+  implementer writes the code and tests for them, checks that they compile with `GOOS=windows`, and lists
+  the exact commands and the expected result under "Windows checks" in the task report. The controller
+  collects these into `docs/windows-checks.md`. They never block the Linux steps. The `windows` CI job
+  (Task 13) is still written, for when a remote exists.
 
 **Install, certificate and listening**
 - The install is per user:
