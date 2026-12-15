@@ -143,12 +143,36 @@ void main() {
     );
 
     expect(
-      find.text(
-        "TraySpool can't receive print jobs: "
-        'TraySpool could not start: config: dataDir is required',
-      ),
+      find.text('TraySpool could not start: config: dataDir is required'),
       findsOneWidget,
     );
+    expect(find.textContaining("can't receive print jobs"), findsNothing);
+  });
+
+  testWidgets('a status error offers Try again, which reads the status again', (
+    tester,
+  ) async {
+    var calls = 0;
+    final core = FakeCore(
+      results: {
+        'status': (_) => ++calls == 1
+            ? throw const CoreException('the core did not answer')
+            : _status(),
+        'autostart': false,
+      },
+    );
+    await _show(tester, core);
+
+    expect(
+      find.text("TraySpool can't read its status: the core did not answer"),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining("can't read its status"), findsNothing);
+    expect(find.textContaining('127.0.0.1:17890'), findsOneWidget);
+    expect(core.calls.map((c) => c.method), isNot(contains('retryStart')));
   });
 
   testWidgets('the sign-in switch calls setAutostart', (tester) async {

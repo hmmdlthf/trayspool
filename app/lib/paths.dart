@@ -36,22 +36,35 @@ class AppPaths {
   final String? installRoot;
 }
 
+/// %LOCALAPPDATA%, else %USERPROFILE%\AppData\Local; throws [StateError] when neither is set.
+String _localAppData(Map<String, String> env) {
+  final local = env['LOCALAPPDATA'];
+  if (local != null && local.isNotEmpty) return local;
+  final profile = env['USERPROFILE'];
+  if (profile != null && profile.isNotEmpty) return '$profile\\AppData\\Local';
+  throw StateError(
+    "TraySpool can't find this user's AppData folder: "
+    'neither LOCALAPPDATA nor USERPROFILE is set',
+  );
+}
+
 /// The folders for this user: under `%LOCALAPPDATA%` on Windows, `~/.local/share/trayspool` on
-/// Linux. [windows] and [environment] are for tests.
+/// Linux. [windows] and [environment] are for tests. Throws [StateError] when the user's
+/// AppData (Windows) or home (Linux) folder can't be found.
 AppPaths defaultPaths({bool? windows, Map<String, String>? environment}) {
   final win = windows ?? Platform.isWindows;
   final env = environment ?? Platform.environment;
   if (win) {
-    final local =
-        env['LOCALAPPDATA'] ?? '${env['USERPROFILE']}\\AppData\\Local';
+    final local = _localAppData(env);
     return AppPaths.under(
       '$local\\TraySpool',
       windows: true,
       installRoot: '$local\\Programs\\TraySpool',
     );
   }
-  return AppPaths.under(
-    '${env['HOME'] ?? ''}/.local/share/trayspool',
-    windows: false,
-  );
+  final home = env['HOME'];
+  if (home == null || home.isEmpty) {
+    throw StateError("TraySpool can't find your home folder: HOME is not set");
+  }
+  return AppPaths.under('$home/.local/share/trayspool', windows: false);
 }

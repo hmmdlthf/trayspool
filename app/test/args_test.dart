@@ -54,6 +54,31 @@ void main() {
       expect(p.installRoot, r'C:\Users\amy\AppData\Local\Programs\TraySpool');
     });
 
+    test('Windows: USERPROFILE when LOCALAPPDATA is not set', () {
+      final p = defaultPaths(
+        windows: true,
+        environment: {'USERPROFILE': r'C:\Users\amy'},
+      );
+      expect(p.dataDir, r'C:\Users\amy\AppData\Local\TraySpool\data');
+    });
+
+    test('no AppData or home folder is a clear error', () {
+      expect(
+        () => defaultPaths(windows: true, environment: {}),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains("can't find this user's AppData folder"),
+          ),
+        ),
+      );
+      expect(
+        () => defaultPaths(windows: false, environment: {}),
+        throwsStateError,
+      );
+    });
+
     test('Linux: under ~/.local/share/trayspool', () {
       final p = defaultPaths(
         windows: false,

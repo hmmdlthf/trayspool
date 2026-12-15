@@ -8,12 +8,21 @@ import 'package:material_ui/material_ui.dart';
 import '../core/core.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.core, this.startFailure});
+  const SettingsPage({
+    super.key,
+    required this.core,
+    this.startFailure,
+    this.onStartAgain,
+  });
 
   final Core core;
 
-  /// Why the core itself could not start, if it could not. Then every call fails with it.
+  /// Why the core itself could not start, if it could not: one sentence such as
+  /// "TraySpool could not start: …". Then every call fails with it.
   final String? startFailure;
+
+  /// Starts the core again after [startFailure]; the parent then passes the new failure or null.
+  final Future<void> Function()? onStartAgain;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -99,13 +108,23 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// "Try again": start the core again if it never started, else ask it to listen again, then
+  /// read everything again.
   Future<void> _retry() async {
     setState(() => _retrying = true);
-    try {
-      await _core.call('retryStart');
-    } on CoreException {
-      // status says why it still can't start.
+    if (widget.startFailure != null) {
+      await widget.onStartAgain?.call();
+    } else if (_statusError == null) {
+      try {
+        await _core.call('retryStart');
+      } on CoreException {
+        // status says why it still can't start.
+      }
     }
+    if (!mounted) return;
+    _autostartError = null;
+    _loadAutostart();
+    _loadUpdate();
     await _loadStatus();
     if (mounted) setState(() => _retrying = false);
   }
@@ -119,10 +138,19 @@ class _SettingsPageState extends State<SettingsPage> {
     final secure = s?['secure'] as bool? ?? false;
     // No addresses: nothing is listening. With addresses, startError is only a warning (for
     // example, wss is off because the certificate could not load).
-    final stopped =
-        widget.startFailure ??
-        _statusError ??
-        (startError.isNotEmpty && addrs.isEmpty ? startError : null);
+    // The core did not start, or its status can't be read: a sentence of its own. Otherwise
+    // nothing listens when there are no addresses.
+    final String? stopped;
+    if (widget.startFailure != null) {
+      stopped = widget.startFailure;
+    } else if (_statusError != null) {
+      stopped = "TraySpool can't read its status: $_statusError";
+    } else if (startError.isNotEmpty && addrs.isEmpty) {
+      stopped = "TraySpool can't receive print jobs: $startError";
+    } else {
+      stopped = null;
+    }
+    final canRetry = widget.startFailure == null || widget.onStartAgain != null;
     final warning = startError.isNotEmpty && addrs.isNotEmpty
         ? startError
         : null;
@@ -134,10 +162,10 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 16),
         if (stopped != null)
           _Banner(
-            text: "TraySpool can't receive print jobs: $stopped",
+            text: stopped,
             color: theme.colorScheme.errorContainer,
             icon: Icons.error_outline,
-            action: widget.startFailure == null && _statusError == null
+            action: canRetry
                 ? TextButton(
                     onPressed: _retrying ? null : _retry,
                     child: const Text('Try again'),

@@ -14,6 +14,15 @@ import 'package:window_manager/legacy.dart';
 /// The channel the Windows runner uses to pass on a second launch's "show".
 const instanceChannel = MethodChannel('trayspool/instance');
 
+/// Brings the window to the front, restored and focused. Works without a [TrayShell], for the
+/// screens shown when the app can't start.
+Future<void> showMainWindow() async {
+  await windowManager.ensureInitialized();
+  if (await windowManager.isMinimized()) await windowManager.restore();
+  await windowManager.show();
+  await windowManager.focus();
+}
+
 class TrayShell with WindowListener {
   TrayShell({required this.stopCore});
 
@@ -54,21 +63,28 @@ class TrayShell with WindowListener {
   }
 
   /// Brings the window to the front, restored and focused.
-  Future<void> showWindow() async {
-    if (await windowManager.isMinimized()) await windowManager.restore();
-    await windowManager.show();
-    await windowManager.focus();
-  }
+  Future<void> showWindow() => showMainWindow();
 
-  /// Stops the core, removes the tray icon and closes the window, which ends the app.
+  /// Stops the core, removes the tray icon and closes the window, which ends the app. The app
+  /// ends even when stopping the core fails.
   Future<void> quit() async {
     if (_quitting) return;
     _quitting = true;
-    await stopCore();
-    _icon?.dispose();
-    _icon = null;
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
+    try {
+      await stopCore();
+    } on Object catch (e) {
+      stderr.writeln('TraySpool: stopping the core: $e');
+    } finally {
+      _icon?.dispose();
+      _icon = null;
+      try {
+        await windowManager.setPreventClose(false);
+        await windowManager.destroy();
+      } on Object catch (e) {
+        stderr.writeln('TraySpool: closing the window: $e');
+        exit(0);
+      }
+    }
   }
 
   @override

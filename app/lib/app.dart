@@ -6,8 +6,16 @@ import 'package:material_ui/material_ui.dart';
 import 'core/core.dart';
 import 'pages/settings_page.dart';
 
+/// Starts the core again; returns why it still could not start, or null once it has.
+typedef StartCore = Future<String?> Function();
+
 class TraySpoolApp extends StatelessWidget {
-  const TraySpoolApp({super.key, required this.core, this.startFailure});
+  const TraySpoolApp({
+    super.key,
+    required this.core,
+    this.startFailure,
+    this.startCore,
+  });
 
   /// The core every page reads from and calls.
   final Core core;
@@ -15,22 +23,35 @@ class TraySpoolApp extends StatelessWidget {
   /// Why the core could not start, if it could not; Settings shows it.
   final String? startFailure;
 
+  /// Starts the core again after [startFailure]; Settings' "Try again" calls it.
+  final StartCore? startCore;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'TraySpool',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.blue)),
-      home: HomeShell(core: core, startFailure: startFailure),
+      home: HomeShell(
+        core: core,
+        startFailure: startFailure,
+        startCore: startCore,
+      ),
     );
   }
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, required this.core, this.startFailure});
+  const HomeShell({
+    super.key,
+    required this.core,
+    this.startFailure,
+    this.startCore,
+  });
 
   final Core core;
   final String? startFailure;
+  final StartCore? startCore;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -39,6 +60,12 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   // Settings first while the core can't receive jobs, so the reason is the first thing seen.
   late int _page = widget.startFailure == null ? 0 : 3;
+  late String? _startFailure = widget.startFailure;
+
+  Future<void> _startAgain() async {
+    final failure = await widget.startCore!();
+    if (mounted) setState(() => _startFailure = failure);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -80,7 +107,8 @@ class _HomeShellState extends State<HomeShell> {
               2 => const _Placeholder('History'),
               _ => SettingsPage(
                 core: widget.core,
-                startFailure: widget.startFailure,
+                startFailure: _startFailure,
+                onStartAgain: widget.startCore == null ? null : _startAgain,
               ),
             },
           ),

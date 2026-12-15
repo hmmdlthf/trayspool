@@ -23,16 +23,26 @@ Future<void> main(List<String> argv) async {
   } on FormatException catch (e) {
     stderr.writeln('TraySpool: ${e.message}; using the default folders');
   }
-  final paths = args.dataDir == null
-      ? defaultPaths()
-      : AppPaths.under(args.dataDir!);
+  final AppPaths paths;
+  try {
+    paths = args.dataDir == null
+        ? defaultPaths()
+        : AppPaths.under(args.dataDir!);
+  } on StateError catch (e) {
+    await _cantStart(e.message);
+    return;
+  }
 
   final lib = coreLibraryPath();
   final FfiCore core;
   try {
     core = FfiCore(lib);
   } on Object catch (e) {
-    runApp(_CoreMissing('$lib: $e'));
+    await _cantStart(
+      "TraySpool can't start because part of it is missing. "
+      'Install TraySpool again.',
+      detail: '$lib: $e',
+    );
     return;
   }
 
@@ -40,22 +50,35 @@ Future<void> main(List<String> argv) async {
   // with an emit callback into the old isolate. Stop it before starting again.
   if (kDebugMode) _stopLeftoverCore(lib);
 
-  String? startFailure;
-  try {
-    await core.start(
-      CoreConfig(
-        dataDir: paths.dataDir,
-        tlsDir: paths.tlsDir,
-        version: appVersion,
-        installRoot: paths.installRoot,
-      ),
-    );
-  } on CoreException catch (e) {
-    startFailure = e.message;
+  final config = CoreConfig(
+    dataDir: paths.dataDir,
+    tlsDir: paths.tlsDir,
+    version: appVersion,
+    installRoot: paths.installRoot,
+  );
+  // Returns why the core could not start, as one sentence, or null once it has.
+  Future<String?> startCore() async {
+    try {
+      await core.start(config);
+      return null;
+    } on CoreException catch (e) {
+      return e.message; // "TraySpool could not start: <reason>"
+    } on Object catch (e) {
+      return 'TraySpool could not start: $e';
+    }
   }
 
-  runApp(TraySpoolApp(core: core, startFailure: startFailure));
-  await TrayShell(stopCore: core.stop).start(background: args.background);
+  final startFailure = await startCore();
+  runApp(
+    TraySpoolApp(core: core, startFailure: startFailure, startCore: startCore),
+  );
+  try {
+    await TrayShell(stopCore: core.stop).start(background: args.background);
+  } on Object catch (e) {
+    // Without the tray the app must at least be visible, or it would run unseen.
+    stderr.writeln('TraySpool: setting up the window and tray: $e');
+    await _showWindowAnyway();
+  }
 }
 
 /// The core library: `$TRAYSPOOL_CORE_LIB`, else the one shipped next to the executable.
@@ -70,26 +93,53 @@ String coreLibraryPath() {
 }
 
 void _stopLeftoverCore(String lib) {
-  DynamicLibrary.open(lib)
-      .lookupFunction<Void Function(), void Function()>('TS_Stop')();
+  try {
+    DynamicLibrary.open(lib)
+        .lookupFunction<Void Function(), void Function()>('TS_Stop')();
+  } on Object catch (e) {
+    stderr.writeln('TraySpool: stopping the core left from a hot restart: $e');
+  }
 }
 
-/// Shown instead of the app when the core library can't be loaded.
-class _CoreMissing extends StatelessWidget {
-  const _CoreMissing(this.detail);
+/// Shows [message] instead of the app, in a visible window (closing it quits).
+Future<void> _cantStart(String message, {String? detail}) async {
+  runApp(_CantStart(message, detail));
+  await _showWindowAnyway();
+}
 
-  final String detail;
+Future<void> _showWindowAnyway() async {
+  try {
+    await showMainWindow();
+  } on Object catch (e) {
+    stderr.writeln('TraySpool: showing the window: $e');
+  }
+}
+
+/// Shown instead of the app when it can't start at all.
+class _CantStart extends StatelessWidget {
+  const _CantStart(this.message, this.detail);
+
+  final String message;
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return MaterialApp(
       title: 'TraySpool',
+      debugShowCheckedModeBanner: false,
       home: Scaffold(
         body: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            "TraySpool can't start because part of it is missing. "
-            'Install TraySpool again.\n\n$detail',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message, style: theme.textTheme.titleMedium),
+              if (detail != null) ...[
+                const SizedBox(height: 12),
+                Text(detail!, style: theme.textTheme.bodySmall),
+              ],
+            ],
           ),
         ),
       ),
