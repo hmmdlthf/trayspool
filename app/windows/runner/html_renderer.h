@@ -21,8 +21,9 @@
 //           plain sentence for the site
 //   cancel {id}                                   -> stops that render; it ends with "cancelled"
 //   runtimeMissing                                -> true when the WebView2 Runtime is missing
-// One render at a time, all on the UI thread. The page never shows: it lives in a popup window
-// that is never shown, with the WebView2 controller set invisible.
+// One render at a time, all on the UI thread, each in a WebView2 of its own that is closed when
+// the job ends (sessionStorage and the like can't outlive it). The page never shows: it lives in
+// a popup window that is never shown, with the controller set invisible.
 class HtmlRenderer {
  public:
   explicit HtmlRenderer(flutter::BinaryMessenger* messenger);
@@ -34,7 +35,7 @@ class HtmlRenderer {
  private:
   using Result = std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>;
 
-  // The render in progress.
+  // The render in progress, with the WebView made for it alone.
   struct Job {
     int64_t id = 0;
     std::wstring navigate_to;  // the job's page: its URL, or the markup's virtual-host URL
@@ -48,6 +49,9 @@ class HtmlRenderer {
     bool navigation_started = false;
     UINT64 navigation_id = 0;
     bool printing = false;
+    Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller;
+    Microsoft::WRL::ComPtr<ICoreWebView2> webview;
+    Microsoft::WRL::ComPtr<ICoreWebView2Profile> profile;
   };
 
   void HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -57,19 +61,23 @@ class HtmlRenderer {
 
   // Creates the hidden window once. Returns false when it can't be made.
   bool EnsureWindow();
-  // Creates the environment and the controller on first use, then starts the job.
-  void CreateWebView(const std::wstring& user_data_dir);
-  void ConfigureWebView();
-  // Clears the profile, then navigates to the job's page.
-  void Start();
-  void Navigate();
+  // Creates the shared environment once; it then makes the waiting job's WebView.
+  void CreateEnvironment(const std::wstring& user_data_dir);
+  // Makes a new WebView for the job in progress, sets it up, clears the profile and loads the
+  // page.
+  void CreateController();
+  // Sets up job |id|'s new WebView. Returns false if any safety setting could not be applied.
+  bool ConfigureWebView(int64_t id);
+  void ClearThenNavigate();
   void OnNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
   void OnNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
-  void OnWebResourceRequested(ICoreWebView2WebResourceRequestedEventArgs* args);
+  void OnWebResourceRequested(int64_t id,
+                              ICoreWebView2WebResourceRequestedEventArgs* args);
   void Print();
-  // Ends the job: success when |code| is null, else an error with |message|. Stops the page,
-  // goes to about:blank and deletes the markup's folder.
+  // Ends the job: success when |code| is null, else an error with |message|. Its WebView is
+  // closed from the message loop and the markup's folder is deleted.
   void Finish(const char* code, const char* message);
+  void CloseFinishedControllers();
   // Whether |id| is still the job in progress (callbacks can outlive their job).
   bool IsCurrent(int64_t id) const;
 
@@ -79,14 +87,11 @@ class HtmlRenderer {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   HWND window_ = nullptr;
   Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment_;
-  Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller_;
-  Microsoft::WRL::ComPtr<ICoreWebView2> webview_;
-  Microsoft::WRL::ComPtr<ICoreWebView2Profile> profile_;
+  bool creating_environment_ = false;
   std::wstring pages_dir_;
-  bool creating_ = false;
-  // Our own about:blank navigation after a job may start without a job.
-  bool allow_blank_ = false;
   std::unique_ptr<Job> job_;
+  // WebViews of finished jobs, closed on the next message.
+  std::vector<Microsoft::WRL::ComPtr<ICoreWebView2Controller>> finished_controllers_;
   // Callbacks from WebView2 hold a weak copy and do nothing once this is gone.
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

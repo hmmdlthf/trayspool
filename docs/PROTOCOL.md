@@ -150,8 +150,10 @@ How an `html` page is drawn (the Windows app draws it with Microsoft Edge WebVie
   on the computer (17890 and 17891, and any port the bridge listens on). Those requests fail, and
   the bridge refuses any connection from a page being printed, so a printed page can never send
   jobs or open a WebSocket to the bridge.
-- Every page starts with empty cookies, storage and cache; nothing a page stores is kept for the
-  next one.
+- Each page is drawn in a new browser view that is closed when the job ends, and the bridge clears
+  its cookies, local storage, IndexedDB and cache before each page loads. Nothing a page stores
+  (including `sessionStorage`) is meant to reach a later page. Do not rely on storage between
+  jobs.
 - The page has 30 seconds to load and be printed to PDF. After that the job fails with "the page
   took too long to load". A page that fails to load fails the job with "the page could not be
   loaded".

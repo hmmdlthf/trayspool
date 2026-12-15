@@ -27,6 +27,8 @@ constexpr wchar_t kRendererUserAgentToken[] = L"TraySpoolRenderer/1";
 
 constexpr wchar_t kWindowClass[] = L"TRAYSPOOL_HTML_RENDERER";
 constexpr UINT_PTR kTimeoutTimer = 1;
+// Posted to the hidden window to close the WebViews of finished jobs.
+constexpr UINT kCloseControllers = WM_APP + 1;
 constexpr int kPageWidthPx = 800;
 constexpr int kPageHeightPx = 1100;
 
@@ -113,6 +115,12 @@ void Log(const std::wstring& line) {
   std::fflush(stderr);
 }
 
+void LogHresult(const std::wstring& what, HRESULT hr) {
+  wchar_t code[16];
+  std::swprintf(code, 16, L"%08lX", static_cast<unsigned long>(hr));
+  Log(what + L": 0x" + code);
+}
+
 }  // namespace
 
 HtmlRenderer::HtmlRenderer(flutter::BinaryMessenger* messenger) {
@@ -130,12 +138,7 @@ HtmlRenderer::~HtmlRenderer() {
   if (job_) {
     Finish("cancelled", "TraySpool is closing");
   }
-  if (controller_) {
-    controller_->Close();
-  }
-  webview_ = nullptr;
-  profile_ = nullptr;
-  controller_ = nullptr;
+  CloseFinishedControllers();
   environment_ = nullptr;
   if (window_ != nullptr) {
     ::DestroyWindow(window_);
@@ -232,11 +235,12 @@ void HtmlRenderer::Render(const flutter::EncodableMap& args, Result result) {
   job_ = std::move(job);
   ::SetTimer(window_, kTimeoutTimer, static_cast<UINT>(timeout_ms), nullptr);
 
-  if (webview_) {
-    Start();
-  } else if (!creating_) {
-    CreateWebView(user_data_dir);
-  }
+  // A new WebView for each job; the timer above also covers making it.
+  if (environment_) {
+    CreateController();
+  } else if (!creating_environment_) {
+    CreateEnvironment(user_data_dir);
+  }  // else: the environment being made starts this job when it is ready
 }
 
 void HtmlRenderer::Cancel(int64_t id) {
@@ -273,40 +277,38 @@ bool HtmlRenderer::EnsureWindow() {
 
 LRESULT CALLBACK HtmlRenderer::WindowProc(HWND window, UINT message,
                                           WPARAM wparam, LPARAM lparam) {
+  auto* self = reinterpret_cast<HtmlRenderer*>(
+      ::GetWindowLongPtrW(window, GWLP_USERDATA));
   if (message == WM_TIMER && wparam == kTimeoutTimer) {
     ::KillTimer(window, kTimeoutTimer);
-    auto* self = reinterpret_cast<HtmlRenderer*>(
-        ::GetWindowLongPtrW(window, GWLP_USERDATA));
     if (self != nullptr && self->job_) {
       Log(L"job " + std::to_wstring(self->job_->id) + L" took too long");
       self->Finish("timeout", kTooSlow);
     }
     return 0;
   }
+  if (message == kCloseControllers) {
+    if (self != nullptr) {
+      self->CloseFinishedControllers();
+    }
+    return 0;
+  }
   return ::DefWindowProcW(window, message, wparam, lparam);
 }
 
-void HtmlRenderer::CreateWebView(const std::wstring& user_data_dir) {
-  creating_ = true;
+void HtmlRenderer::CreateEnvironment(const std::wstring& user_data_dir) {
+  creating_environment_ = true;
   std::weak_ptr<bool> alive = alive_;
-  // On failure: the job (if still there) fails and the next job tries again.
+  std::error_code ec;
+  std::filesystem::create_directories(user_data_dir, ec);
   auto fail = [this](HRESULT hr) {
-    creating_ = false;
-    if (controller_) {
-      controller_->Close();
-    }
-    profile_ = nullptr;
+    creating_environment_ = false;
     environment_ = nullptr;
-    controller_ = nullptr;
-    wchar_t code[16];
-    std::swprintf(code, 16, L"%08lX", static_cast<unsigned long>(hr));
-    Log(std::wstring(L"starting WebView2 failed: 0x") + code);
+    LogHresult(L"starting WebView2 failed", hr);
     if (job_) {
       Finish("webview", RuntimeMissing() ? kNoRuntime : kNotRendered);
     }
   };
-  std::error_code ec;
-  std::filesystem::create_directories(user_data_dir, ec);
   const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
       nullptr, user_data_dir.c_str(), nullptr,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -320,34 +322,9 @@ void HtmlRenderer::CreateWebView(const std::wstring& user_data_dir) {
               return S_OK;
             }
             environment_ = env;
-            const HRESULT created = env->CreateCoreWebView2Controller(
-                window_,
-                Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                    [this, alive, fail](HRESULT result2,
-                                        ICoreWebView2Controller* controller)
-                        -> HRESULT {
-                      if (alive.expired()) {
-                        return S_OK;
-                      }
-                      if (FAILED(result2) || controller == nullptr) {
-                        fail(result2);
-                        return S_OK;
-                      }
-                      controller_ = controller;
-                      ConfigureWebView();
-                      if (!webview_) {
-                        fail(E_NOINTERFACE);
-                        return S_OK;
-                      }
-                      creating_ = false;
-                      if (job_) {
-                        Start();
-                      }
-                      return S_OK;
-                    })
-                    .Get());
-            if (FAILED(created)) {
-              fail(created);
+            creating_environment_ = false;
+            if (job_) {
+              CreateController();
             }
             return S_OK;
           })
@@ -357,17 +334,57 @@ void HtmlRenderer::CreateWebView(const std::wstring& user_data_dir) {
   }
 }
 
-void HtmlRenderer::ConfigureWebView() {
-  ComPtr<ICoreWebView2> webview;
-  if (FAILED(controller_->get_CoreWebView2(&webview)) || !webview) {
-    return;
+void HtmlRenderer::CreateController() {
+  // The last job's WebView is closed before this one exists, so nothing it does on the way out
+  // lands after this job's clear.
+  CloseFinishedControllers();
+  const int64_t id = job_->id;
+  std::weak_ptr<bool> alive = alive_;
+  const HRESULT hr = environment_->CreateCoreWebView2Controller(
+      window_,
+      Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+          [this, alive, id](HRESULT result,
+                            ICoreWebView2Controller* controller) -> HRESULT {
+            if (alive.expired() || !IsCurrent(id)) {
+              // The job ended (timeout, cancel) while its WebView was being made.
+              if (controller != nullptr) {
+                controller->Close();
+              }
+              return S_OK;
+            }
+            if (FAILED(result) || controller == nullptr) {
+              LogHresult(L"making the WebView failed", result);
+              Finish("webview", kNotRendered);
+              return S_OK;
+            }
+            job_->controller = controller;
+            if (!ConfigureWebView(id)) {
+              Log(L"setting up the WebView failed");
+              Finish("webview", kNotRendered);
+              return S_OK;
+            }
+            ClearThenNavigate();
+            return S_OK;
+          })
+          .Get());
+  if (FAILED(hr)) {
+    LogHresult(L"making the WebView failed", hr);
+    Finish("webview", kNotRendered);
   }
-  controller_->put_IsVisible(FALSE);
-  controller_->put_Bounds(RECT{0, 0, kPageWidthPx, kPageHeightPx});
+}
+
+bool HtmlRenderer::ConfigureWebView(int64_t id) {
+  Job& job = *job_;
+  ComPtr<ICoreWebView2> webview;
+  if (FAILED(job.controller->get_CoreWebView2(&webview)) || !webview) {
+    return false;
+  }
+  job.controller->put_IsVisible(FALSE);
+  job.controller->put_Bounds(RECT{0, 0, kPageWidthPx, kPageHeightPx});
 
   ComPtr<ICoreWebView2Settings> settings;
   if (FAILED(webview->get_Settings(&settings)) || !settings) {
-    return;
+    return false;
   }
   settings->put_IsScriptEnabled(TRUE);
   settings->put_AreDefaultScriptDialogsEnabled(FALSE);
@@ -381,19 +398,18 @@ void HtmlRenderer::ConfigureWebView() {
   LPWSTR raw_agent = nullptr;
   if (FAILED(settings.As(&settings2)) ||
       FAILED(settings2->get_UserAgent(&raw_agent)) || raw_agent == nullptr) {
-    return;
+    return false;
   }
   const std::wstring agent =
       std::wstring(raw_agent) + L" " + kRendererUserAgentToken;
   ::CoTaskMemFree(raw_agent);
   if (FAILED(settings2->put_UserAgent(agent.c_str()))) {
-    return;
+    return false;
   }
-  // Each job starts with an empty profile: Start() clears it.
   ComPtr<ICoreWebView2_13> webview13;
-  if (FAILED(webview.As(&webview13)) || FAILED(webview13->get_Profile(&profile_)) ||
-      !profile_) {
-    return;
+  if (FAILED(webview.As(&webview13)) ||
+      FAILED(webview13->get_Profile(&job.profile)) || !job.profile) {
+    return false;
   }
 
   // The job's markup is served from its folder under pages\ on the virtual host.
@@ -404,7 +420,7 @@ void HtmlRenderer::ConfigureWebView() {
       FAILED(webview3->SetVirtualHostNameToFolderMapping(
           html_rules::kPageHost, pages_dir_.c_str(),
           COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY))) {
-    return;
+    return false;
   }
 
   // Every request, from every frame where the runtime allows it.
@@ -420,29 +436,35 @@ void HtmlRenderer::ConfigureWebView() {
         L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
   }
   if (FAILED(filtered)) {
-    return;  // never render without the filter
+    return false;  // never render without the filter
   }
 
+  // Each handler belongs to job |id|: once that job has ended, a late event from its WebView
+  // is refused (requests, navigations) or ignored.
   std::weak_ptr<bool> alive = alive_;
   EventRegistrationToken token;
-  webview->add_WebResourceRequested(
-      Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-          [this, alive](ICoreWebView2*,
-                        ICoreWebView2WebResourceRequestedEventArgs* args)
-              -> HRESULT {
-            if (!alive.expired()) {
-              OnWebResourceRequested(args);
-            }
-            return S_OK;
-          })
-          .Get(),
-      &token);
+  if (FAILED(webview->add_WebResourceRequested(
+          Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+              [this, alive, id](ICoreWebView2*,
+                                ICoreWebView2WebResourceRequestedEventArgs* args)
+                  -> HRESULT {
+                if (!alive.expired()) {
+                  OnWebResourceRequested(id, args);
+                }
+                return S_OK;
+              })
+              .Get(),
+          &token))) {
+    return false;
+  }
   webview->add_NavigationStarting(
       Callback<ICoreWebView2NavigationStartingEventHandler>(
-          [this, alive](ICoreWebView2*,
-                        ICoreWebView2NavigationStartingEventArgs* args)
+          [this, alive, id](ICoreWebView2*,
+                            ICoreWebView2NavigationStartingEventArgs* args)
               -> HRESULT {
-            if (!alive.expired()) {
+            if (alive.expired() || !IsCurrent(id)) {
+              args->put_Cancel(TRUE);
+            } else {
               OnNavigationStarting(args);
             }
             return S_OK;
@@ -451,17 +473,17 @@ void HtmlRenderer::ConfigureWebView() {
       &token);
   webview->add_NavigationCompleted(
       Callback<ICoreWebView2NavigationCompletedEventHandler>(
-          [this, alive](ICoreWebView2*,
-                        ICoreWebView2NavigationCompletedEventArgs* args)
+          [this, alive, id](ICoreWebView2*,
+                            ICoreWebView2NavigationCompletedEventArgs* args)
               -> HRESULT {
-            if (!alive.expired()) {
+            if (!alive.expired() && IsCurrent(id)) {
               OnNavigationCompleted(args);
             }
             return S_OK;
           })
           .Get(),
       &token);
-  // No new windows, no frames navigating anywhere, no downloads.
+  // No new windows, no downloads.
   webview->add_NewWindowRequested(
       Callback<ICoreWebView2NewWindowRequestedEventHandler>(
           [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args)
@@ -484,45 +506,39 @@ void HtmlRenderer::ConfigureWebView() {
             .Get(),
         &token);
   }
-  webview_ = webview;
+  job.webview = webview;
+  return true;
 }
 
-void HtmlRenderer::Start() {
-  job_->navigation_started = false;
-  job_->navigation_id = 0;
-  // Nothing an earlier job's page stored (cookies, storage, cache) may reach this one: clear the
-  // whole profile first, and fail the job if that fails.
+void HtmlRenderer::ClearThenNavigate() {
+  // The WebView is new, but the profile on disk is shared: clear cookies, storage and cache
+  // first, and fail the job if that fails.
   const int64_t id = job_->id;
   std::weak_ptr<bool> alive = alive_;
   ComPtr<ICoreWebView2Profile2> profile2;
-  const HRESULT hr =
-      profile_ ? profile_.As(&profile2) : E_NOINTERFACE;
-  const HRESULT cleared =
-      FAILED(hr) ? hr
-                 : profile2->ClearBrowsingDataAll(
-                       Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
-                           [this, alive, id](HRESULT result) -> HRESULT {
-                             if (alive.expired() || !IsCurrent(id)) {
-                               return S_OK;
-                             }
-                             if (FAILED(result)) {
-                               Log(L"clearing the WebView2 profile failed");
-                               Finish("clear", kNotRendered);
-                               return S_OK;
-                             }
-                             Navigate();
-                             return S_OK;
-                           })
-                           .Get());
-  if (FAILED(cleared)) {
-    Log(L"clearing the WebView2 profile failed");
-    Finish("clear", kNotRendered);
+  HRESULT hr = job_->profile.As(&profile2);
+  if (SUCCEEDED(hr)) {
+    hr = profile2->ClearBrowsingDataAll(
+        Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+            [this, alive, id](HRESULT result) -> HRESULT {
+              if (alive.expired() || !IsCurrent(id)) {
+                return S_OK;
+              }
+              if (FAILED(result)) {
+                LogHresult(L"clearing the WebView2 profile failed", result);
+                Finish("clear", kNotRendered);
+                return S_OK;
+              }
+              if (FAILED(job_->webview->Navigate(job_->navigate_to.c_str()))) {
+                Finish("load", kNotLoaded);
+              }
+              return S_OK;
+            })
+            .Get());
   }
-}
-
-void HtmlRenderer::Navigate() {
-  if (FAILED(webview_->Navigate(job_->navigate_to.c_str()))) {
-    Finish("load", kNotLoaded);
+  if (FAILED(hr)) {
+    LogHresult(L"clearing the WebView2 profile failed", hr);
+    Finish("clear", kNotRendered);
   }
 }
 
@@ -539,12 +555,8 @@ void HtmlRenderer::OnNavigationStarting(
   BOOL redirected = FALSE;
   args->get_IsRedirected(&redirected);
 
-  if (allow_blank_ && uri == L"about:blank") {
-    allow_blank_ = false;
-    return;
-  }
   bool allow = false;
-  if (job_ && !job_->printing) {
+  if (!job_->printing) {
     if (!job_->navigation_started) {
       job_->navigation_started = true;  // the job's first navigation
       job_->navigation_id = navigation;
@@ -566,7 +578,7 @@ void HtmlRenderer::OnNavigationCompleted(
     ICoreWebView2NavigationCompletedEventArgs* args) {
   UINT64 navigation = 0;
   args->get_NavigationId(&navigation);
-  if (!job_ || job_->printing || !job_->navigation_started ||
+  if (job_->printing || !job_->navigation_started ||
       navigation != job_->navigation_id) {
     return;
   }
@@ -590,7 +602,7 @@ void HtmlRenderer::OnNavigationCompleted(
 }
 
 void HtmlRenderer::OnWebResourceRequested(
-    ICoreWebView2WebResourceRequestedEventArgs* args) {
+    int64_t id, ICoreWebView2WebResourceRequestedEventArgs* args) {
   ComPtr<ICoreWebView2WebResourceRequest> request;
   if (FAILED(args->get_Request(&request)) || !request) {
     return;
@@ -601,17 +613,17 @@ void HtmlRenderer::OnWebResourceRequested(
   if (raw != nullptr) {
     ::CoTaskMemFree(raw);
   }
-  // Between jobs nothing loads but about:blank.
-  static const std::vector<int> kBridgePorts = {17890, 17891};
+  // A WebView whose job has ended loads nothing.
   const bool block =
-      job_ ? html_rules::Block(uri, job_->blocked_ports, job_->page_prefix)
-           : html_rules::Block(uri, kBridgePorts, L"");
+      !IsCurrent(id) ||
+      html_rules::Block(uri, job_->blocked_ports, job_->page_prefix);
   if (!block) {
     return;
   }
   Log(L"blocked a request to " + uri);
   ComPtr<ICoreWebView2WebResourceResponse> response;
-  if (SUCCEEDED(environment_->CreateWebResourceResponse(
+  if (environment_ &&
+      SUCCEEDED(environment_->CreateWebResourceResponse(
           nullptr, 403, L"Forbidden", L"", &response))) {
     args->put_Response(response.Get());
   }
@@ -621,7 +633,7 @@ void HtmlRenderer::Print() {
   ComPtr<ICoreWebView2_7> webview7;
   ComPtr<ICoreWebView2Environment6> env6;
   ComPtr<ICoreWebView2PrintSettings> settings;
-  if (FAILED(webview_.As(&webview7)) || FAILED(environment_.As(&env6)) ||
+  if (FAILED(job_->webview.As(&webview7)) || FAILED(environment_.As(&env6)) ||
       FAILED(env6->CreatePrintSettings(&settings))) {
     Finish("print", kNotRendered);
     return;
@@ -649,7 +661,7 @@ void HtmlRenderer::Print() {
               return S_OK;
             }
             if (FAILED(result) || !ok) {
-              Log(L"printing job " + std::to_wstring(id) + L" to PDF failed");
+              LogHresult(L"printing to PDF failed", result);
               Finish("print", kNotRendered);
             } else {
               Finish(nullptr, nullptr);
@@ -658,6 +670,7 @@ void HtmlRenderer::Print() {
           })
           .Get());
   if (FAILED(hr)) {
+    LogHresult(L"printing to PDF failed", hr);
     Finish("print", kNotRendered);
   }
 }
@@ -670,10 +683,14 @@ void HtmlRenderer::Finish(const char* code, const char* message) {
   if (window_ != nullptr) {
     ::KillTimer(window_, kTimeoutTimer);
   }
-  if (webview_) {
-    webview_->Stop();
-    allow_blank_ = true;
-    webview_->Navigate(L"about:blank");
+  // The job's WebView goes with it; the next job gets a new one. It is closed from the message
+  // loop, not from inside one of its own event handlers; until then its handlers see that the
+  // job is over and refuse everything.
+  if (job->controller) {
+    finished_controllers_.push_back(job->controller);
+    if (window_ != nullptr) {
+      ::PostMessageW(window_, kCloseControllers, 0, 0);
+    }
   }
   if (!job->page_dir.empty()) {
     std::error_code ec;
@@ -683,5 +700,13 @@ void HtmlRenderer::Finish(const char* code, const char* message) {
     job->result->Success();
   } else {
     job->result->Error(code, message);
+  }
+}
+
+void HtmlRenderer::CloseFinishedControllers() {
+  std::vector<Microsoft::WRL::ComPtr<ICoreWebView2Controller>> done;
+  done.swap(finished_controllers_);
+  for (auto& c : done) {
+    c->Close();
   }
 }
