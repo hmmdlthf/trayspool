@@ -133,11 +133,16 @@ func Width(runs []Run) int {
 // baseline. Glyphs are rasterised anti-aliased, then thresholded at 50 %;
 // pixels outside the glyphs are left untouched.
 func (s *Shaper) Draw(dst *image.Gray, runs []Run, x, baseline int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.draw(dst, runs, x, baseline)
+}
+
+// draw is Draw for a caller that already holds s.mu.
+func (s *Shaper) draw(dst *image.Gray, runs []Run, x, baseline int) {
 	if len(runs) == 0 {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	// Rasterise only the line's box, not the whole destination.
 	var ascent, descent fixed.Int26_6
@@ -240,6 +245,11 @@ func visualOrder(runs []Run) []Run {
 func (s *Shaper) Wrap(text string, px int, bold bool, maxWidth int) [][]Run {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.wrap(text, px, bold, maxWidth)
+}
+
+// wrap is Wrap for a caller that already holds s.mu.
+func (s *Shaper) wrap(text string, px int, bold bool, maxWidth int) [][]Run {
 	fits := func(t string) bool { return Width(s.shape(t, px, bold)) <= maxWidth }
 
 	var lines []string
