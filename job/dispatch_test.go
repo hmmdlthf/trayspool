@@ -279,3 +279,18 @@ func TestPrintersFilledFromStore(t *testing.T) {
 		t.Errorf("HP = %+v", h)
 	}
 }
+
+func TestImageOverSizeLimitFails(t *testing.T) {
+	d, sp := setup(t, "HP")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 4097, 1))); err != nil {
+		t.Fatal(err)
+	}
+	err := d.Run(context.Background(), job("image", byName("HP"), b64(buf.Bytes()), protocol.Options{}))
+	if err == nil || !strings.Contains(err.Error(), "4096") {
+		t.Errorf("err = %v, want a size refusal", err)
+	}
+	if len(sp.Calls()) != 0 {
+		t.Error("something was printed")
+	}
+}

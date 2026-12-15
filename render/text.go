@@ -262,14 +262,10 @@ func (s *Shaper) wrap(text string, px int, bold bool, maxWidth int) [][]Run {
 			}
 			lines = append(lines, cur)
 		}
-		split := false
-		for !fits(word) {
-			head, rest := s.splitWord(word, px, bold, maxWidth)
-			lines = append(lines, head)
-			word, split = rest, true
-		}
-		// A word used up by splitting leaves no line open.
-		cur, open = word, !split || word != ""
+		// The last piece of a split word stays open: the next word may join it.
+		pieces := s.splitWord(word, px, bold, maxWidth)
+		lines = append(lines, pieces[:len(pieces)-1]...)
+		cur, open = pieces[len(pieces)-1], true
 	}
 	if open {
 		lines = append(lines, cur)
@@ -282,42 +278,50 @@ func (s *Shaper) wrap(text string, px int, bold bool, maxWidth int) [][]Run {
 	return out
 }
 
-// splitWord returns the longest prefix of word that fits maxWidth and
-// ends on a glyph cluster boundary, and the rest. If not even the first
-// cluster fits, that cluster is returned alone so wrapping always advances.
-func (s *Shaper) splitWord(word string, px int, bold bool, maxWidth int) (string, string) {
+// splitWord breaks a word into pieces that each fit maxWidth, cut between glyph clusters; a word
+// that fits is one piece. A cluster wider than maxWidth on its own is a piece by itself, so
+// splitting always advances. The word is shaped once and the cut points are found from each
+// cluster's advance, so the work is linear in the word's length; each piece is then shaped once
+// more to check it, since cutting can change the shapes at the cut (kerning, joining forms).
+func (s *Shaper) splitWord(word string, px int, bold bool, maxWidth int) []string {
+	shaped := s.shape(word, px, bold)
+	if Width(shaped) <= maxWidth {
+		return []string{word}
+	}
 	runes := []rune(word)
-	// Cluster starts are the rune indices a break may fall on.
-	starts := map[int]bool{}
-	for _, r := range s.shape(word, px, bold) {
+	// adv[i] is the advance of the cluster starting at rune i; start[i] marks cluster starts.
+	adv := make([]fixed.Int26_6, len(runes))
+	start := make([]bool, len(runes))
+	start[0] = true
+	for _, r := range shaped {
 		for _, g := range r.out.Glyphs {
-			starts[g.ClusterIndex] = true
+			if g.ClusterIndex >= 0 && g.ClusterIndex < len(runes) {
+				start[g.ClusterIndex] = true
+				adv[g.ClusterIndex] += g.Advance
+			}
 		}
 	}
-	var breaks []int
-	for i := 1; i < len(runes); i++ {
-		if starts[i] {
-			breaks = append(breaks, i)
+	// bounds are the cluster starts, then len(runes).
+	var bounds []int
+	for i, ok := range start {
+		if ok {
+			bounds = append(bounds, i)
 		}
 	}
-	if len(breaks) == 0 {
-		return word, ""
-	}
-	// Binary search the last break whose prefix fits.
-	lo, hi := 0, len(breaks)-1
-	best := -1
-	for lo <= hi {
-		mid := (lo + hi) / 2
-		if Width(s.shape(string(runes[:breaks[mid]]), px, bold)) <= maxWidth {
-			best = mid
-			lo = mid + 1
-		} else {
-			hi = mid - 1
+	bounds = append(bounds, len(runes))
+
+	var pieces []string
+	for k := 0; k < len(bounds)-1; {
+		end, w := k+1, adv[bounds[k]]
+		for end < len(bounds)-1 && (w+adv[bounds[end]]).Ceil() <= maxWidth {
+			w += adv[bounds[end]]
+			end++
 		}
+		for end > k+1 && Width(s.shape(string(runes[bounds[k]:bounds[end]]), px, bold)) > maxWidth {
+			end--
+		}
+		pieces = append(pieces, string(runes[bounds[k]:bounds[end]]))
+		k = end
 	}
-	cut := breaks[0]
-	if best >= 0 {
-		cut = breaks[best]
-	}
-	return string(runes[:cut]), string(runes[cut:])
+	return pieces
 }

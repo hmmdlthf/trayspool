@@ -232,6 +232,22 @@ Blocks. Every block has `type`. `align` is `left` (default), `center` or `right`
 An unknown block type, a `row` with no columns, a bad `align` or `symbology`, or a `size` outside
 1 to 3 makes the job fail with the reason.
 
+### Limits
+
+A receipt over any of these limits makes the job fail with the reason (a block's error names its
+index, counting from 0). Nothing is printed.
+
+| What | Limit |
+| --- | --- |
+| blocks in one document | 500 |
+| `text` of one block, or of one column | 2,000 characters |
+| `lines` of one `space` block | 50 |
+| `height` of a `barcode` | 400 dots |
+| `copies` of the document | 100 |
+| `image` of one block | 4 MiB (after base64 decoding) |
+| width or height of an image (also a `kind: "image"` job) | 4096 pixels |
+| height of the drawn receipt | 20,000 dots (2.5 m of paper) |
+
 ### Example
 
 A complete `print` message. Send it as it is (the bridge must have a printer for the role `receipt`).

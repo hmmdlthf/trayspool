@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-text/typesetting/font"
 )
@@ -130,5 +131,30 @@ func TestArabicDrawnRightToLeft(t *testing.T) {
 	gs := runs[0].out.Glyphs
 	if gs[0].ClusterIndex < gs[len(gs)-1].ClusterIndex {
 		t.Error("Arabic glyphs are in logical, not visual, order")
+	}
+}
+
+func TestWrapVeryLongWordIsFast(t *testing.T) {
+	s := newShaper(t)
+	word := strings.Repeat("Xශ", 10000) // 20,000 characters, no space
+	start := time.Now()
+	lines := s.Wrap(word, 24, false, 384)
+	// The race detector slows shaping about tenfold; the old quadratic wrap took minutes.
+	limit := time.Second
+	if raceEnabled {
+		limit *= 10
+	}
+	if d := time.Since(start); d > limit {
+		t.Errorf("wrapping took %v, want under %v", d, limit)
+	}
+	var texts []string
+	for i, l := range lines {
+		if w := Width(l); w > 384 {
+			t.Errorf("line %d is %d px wide", i, w)
+		}
+		texts = append(texts, lineText(l))
+	}
+	if got := strings.Join(texts, ""); got != word {
+		t.Error("joined lines differ from the word")
 	}
 }

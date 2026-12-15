@@ -224,3 +224,30 @@ func TestNarrowWidthIsError(t *testing.T) {
 		t.Error("want error when margins leave no room")
 	}
 }
+
+func TestImageOverSizeLimitRefusedBeforeDecoding(t *testing.T) {
+	for _, wh := range [][2]int{{4097, 1}, {1, 4097}} {
+		_, err := newShaper(t).Render(doc(receipt.Block{Type: "image", Image: pngBytes(t, wh[0], wh[1])}), rollDots)
+		if err == nil || !strings.Contains(err.Error(), "4096") {
+			t.Errorf("%dx%d: err = %v, want a size refusal", wh[0], wh[1], err)
+		}
+	}
+	if _, err := newShaper(t).Render(doc(receipt.Block{Type: "image", Image: pngBytes(t, 4096, 1)}), rollDots); err != nil {
+		t.Errorf("4096x1: %v", err)
+	}
+}
+
+func TestPageTallerThanLimitRefused(t *testing.T) {
+	space := receipt.Block{Type: "space", Lines: 50} // 1200 dots
+	blocks := make([]receipt.Block, 16)              // 19200 dots plus the margin: fits
+	for i := range blocks {
+		blocks[i] = space
+	}
+	if _, err := newShaper(t).Render(doc(blocks...), rollDots); err != nil {
+		t.Fatalf("16 blocks: %v", err)
+	}
+	_, err := newShaper(t).Render(doc(append(blocks, space)...), rollDots)
+	if err == nil || !strings.Contains(err.Error(), "20000") {
+		t.Errorf("17 blocks: err = %v, want a height refusal", err)
+	}
+}

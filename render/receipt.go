@@ -29,6 +29,26 @@ const (
 	defBarH   = 64 // barcode height when the block gives none
 )
 
+// Limits that keep a receipt from making the bridge use unbounded memory.
+const (
+	MaxImageSide = 4096  // widest or tallest image accepted, in pixels
+	MaxPageDots  = 20000 // tallest page Render draws, in dots (2.5 m of paper)
+)
+
+// DecodeImage decodes a PNG, JPEG or GIF. It reads the size from the header first and refuses an
+// image wider or taller than MaxImageSide pixels without decoding its pixels.
+func DecodeImage(b []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width > MaxImageSide || cfg.Height > MaxImageSide {
+		return nil, fmt.Errorf("image is %dx%d pixels, more than %dx%d", cfg.Width, cfg.Height, MaxImageSide, MaxImageSide)
+	}
+	img, _, err := image.Decode(bytes.NewReader(b))
+	return img, err
+}
+
 // DotsFor is the printable width in dots of a roll: 384 for 58 mm, 576
 // for 80 mm.
 func DotsFor(rollMM int) int {
@@ -54,7 +74,8 @@ type layoutItem struct {
 }
 
 // Render lays the receipt out at widthDots wide and draws it. The image is
-// exactly as tall as the content plus the bottom margin.
+// exactly as tall as the content plus the bottom margin. A receipt taller than
+// MaxPageDots is an error, found during layout, before anything is drawn.
 func (s *Shaper) Render(d receipt.Doc, widthDots int) (Page, error) {
 	margin := int(math.Round(d.MarginMM * dotsPerMM))
 	inner := widthDots - 2*margin
@@ -100,6 +121,9 @@ func (s *Shaper) Render(d receipt.Doc, widthDots int) (Page, error) {
 		if it.h > 0 {
 			items = append(items, it)
 			total += it.h
+		}
+		if total > MaxPageDots {
+			return Page{}, fmt.Errorf("render: receipt is taller than %d dots at block %d", MaxPageDots, i)
 		}
 	}
 
@@ -213,7 +237,7 @@ func fillBlack(dst *image.Gray, r image.Rectangle) {
 // layoutImage scales the picture down to the inner width (never up) and
 // dithers it to black and white.
 func layoutImage(b receipt.Block, margin, inner int) (layoutItem, error) {
-	src, _, err := image.Decode(bytes.NewReader(b.Image))
+	src, err := DecodeImage(b.Image)
 	if err != nil {
 		return layoutItem{}, fmt.Errorf("image: %w", err)
 	}

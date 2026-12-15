@@ -4,6 +4,17 @@ package receipt
 import (
 	"encoding/json"
 	"fmt"
+	"unicode/utf8"
+)
+
+// Limits on what a document may ask for, so a website cannot make the bridge do unbounded work.
+const (
+	MaxBlocks     = 500     // blocks per document
+	MaxTextChars  = 2000    // characters (runes) in one text block or one column
+	MaxSpaceLines = 50      // lines of one space block
+	MaxBarHeight  = 400     // barcode height in dots
+	MaxCopies     = 100     // copies of the document
+	MaxImageBytes = 4 << 20 // bytes of one image block, after base64 decoding
 )
 
 // Doc is a receipt: a roll width, a margin and a list of blocks.
@@ -43,7 +54,8 @@ type Column struct {
 
 // Parse decodes and validates a receipt document, filling defaults:
 // RollMM 80, MarginMM 2, Copies 1, block Size 1, Align "left"
-// (column Width 1, Align "left"; space Lines 1).
+// (column Width 1, Align "left"; space Lines 1). It refuses a document over
+// any of the Max limits; a block error names the block index.
 func Parse(b []byte) (Doc, error) {
 	var d Doc
 	if err := json.Unmarshal(b, &d); err != nil {
@@ -68,8 +80,14 @@ func Parse(b []byte) (Doc, error) {
 	if d.Copies < 0 {
 		return Doc{}, fmt.Errorf("receipt: copies %d is negative", d.Copies)
 	}
+	if d.Copies > MaxCopies {
+		return Doc{}, fmt.Errorf("receipt: copies %d is more than %d", d.Copies, MaxCopies)
+	}
 	if d.Copies == 0 {
 		d.Copies = 1
+	}
+	if len(d.Blocks) > MaxBlocks {
+		return Doc{}, fmt.Errorf("receipt: %d blocks is more than %d", len(d.Blocks), MaxBlocks)
 	}
 	for i := range d.Blocks {
 		if err := d.Blocks[i].normalize(); err != nil {
@@ -90,7 +108,17 @@ func normalizeAlign(a *string) error {
 	return nil
 }
 
+func checkText(s string) error {
+	if n := utf8.RuneCountInString(s); n > MaxTextChars {
+		return fmt.Errorf("text of %d characters is more than %d", n, MaxTextChars)
+	}
+	return nil
+}
+
 func (b *Block) normalize() error {
+	if err := checkText(b.Text); err != nil {
+		return err
+	}
 	if err := normalizeAlign(&b.Align); err != nil {
 		return err
 	}
@@ -114,6 +142,9 @@ func (b *Block) normalize() error {
 			if c.Width == 0 {
 				c.Width = 1
 			}
+			if err := checkText(c.Text); err != nil {
+				return fmt.Errorf("column %d: %w", j, err)
+			}
 			if err := normalizeAlign(&c.Align); err != nil {
 				return fmt.Errorf("column %d: %w", j, err)
 			}
@@ -122,12 +153,18 @@ func (b *Block) normalize() error {
 		if b.Lines < 0 {
 			return fmt.Errorf("lines %d is negative", b.Lines)
 		}
+		if b.Lines > MaxSpaceLines {
+			return fmt.Errorf("lines %d is more than %d", b.Lines, MaxSpaceLines)
+		}
 		if b.Lines == 0 {
 			b.Lines = 1
 		}
 	case "image":
 		if len(b.Image) == 0 {
 			return fmt.Errorf("image has no data")
+		}
+		if len(b.Image) > MaxImageBytes {
+			return fmt.Errorf("image of %d bytes is more than %d", len(b.Image), MaxImageBytes)
 		}
 	case "barcode":
 		if b.Symbology != "code128" && b.Symbology != "ean13" {
@@ -138,6 +175,9 @@ func (b *Block) normalize() error {
 		}
 		if b.Height < 0 {
 			return fmt.Errorf("height %d is negative", b.Height)
+		}
+		if b.Height > MaxBarHeight {
+			return fmt.Errorf("height %d is more than %d dots", b.Height, MaxBarHeight)
 		}
 	case "qr":
 		if b.Value == "" {

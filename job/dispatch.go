@@ -2,15 +2,12 @@
 package job
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg" // registers the JPEG decoder
-	_ "image/png"  // registers the PNG decoder
 	"slices"
 	"sync"
 
@@ -103,9 +100,9 @@ func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
 		if err != nil {
 			return err
 		}
-		img, _, err := image.Decode(bytes.NewReader(b))
+		img, err := render.DecodeImage(b)
 		if err != nil {
-			return fmt.Errorf("image is not a PNG or JPEG: %w", err)
+			return fmt.Errorf("image is not a PNG, JPEG or GIF that can be printed: %w", err)
 		}
 		return d.Spooler.PrintImage(ctx, printer, doc, img, m.Options)
 	case protocol.KindRaw:

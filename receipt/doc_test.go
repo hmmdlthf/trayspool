@@ -94,3 +94,50 @@ func TestParseRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestParseLimits(t *testing.T) {
+	blocks := func(n int, block string) string {
+		return `{"version":"1","blocks":[` + strings.TrimSuffix(strings.Repeat(block+",", n), ",") + `]}`
+	}
+	text := func(n int) string { return strings.Repeat("ශ", n) } // multi-byte: counted in characters
+	img := func(n int) string {
+		// base64 of n zero bytes
+		return strings.Repeat("A", n/3*4)
+	}
+	ok := []struct{ name, json string }{
+		{"500 blocks", blocks(500, `{"type":"divider"}`)},
+		{"2000 characters", `{"version":"1","blocks":[{"type":"text","text":"` + text(2000) + `"}]}`},
+		{"2000 characters in a column", `{"version":"1","blocks":[{"type":"row","columns":[{"text":"` + text(2000) + `"}]}]}`},
+		{"50 lines", `{"version":"1","blocks":[{"type":"space","lines":50}]}`},
+		{"height 400", `{"version":"1","blocks":[{"type":"barcode","symbology":"code128","value":"1","height":400}]}`},
+		{"100 copies", `{"version":"1","copies":100,"blocks":[]}`},
+		{"4 MiB image", `{"version":"1","blocks":[{"type":"image","image":"` + img(4<<20-1) + `"}]}`},
+	}
+	for _, c := range ok {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := Parse([]byte(c.json)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	bad := []struct{ name, json, want string }{
+		{"501 blocks", blocks(501, `{"type":"divider"}`), "501 blocks"},
+		{"2001 characters", `{"version":"1","blocks":[{"type":"divider"},{"type":"text","text":"` + text(2001) + `"}]}`, "block 1:"},
+		{"2001 characters in a column", `{"version":"1","blocks":[{"type":"row","columns":[{"text":"a"},{"text":"` + text(2001) + `"}]}]}`, "block 0: column 1:"},
+		{"51 lines", `{"version":"1","blocks":[{"type":"space","lines":51}]}`, "block 0:"},
+		{"height 401", `{"version":"1","blocks":[{"type":"barcode","symbology":"code128","value":"1","height":401}]}`, "block 0:"},
+		{"101 copies", `{"version":"1","copies":101,"blocks":[]}`, "copies"},
+		{"image over 4 MiB", `{"version":"1","blocks":[{"type":"text"},{"type":"image","image":"` + img(4<<20+3) + `"}]}`, "block 1:"},
+	}
+	for _, c := range bad {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Parse([]byte(c.json))
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error %q lacks %q", err, c.want)
+			}
+		})
+	}
+}
