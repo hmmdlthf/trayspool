@@ -39,7 +39,9 @@ func TestReceiptJobIsProtocolExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, after, ok := strings.Cut(string(doc), "<!-- example:print -->")
+	// A Windows checkout may have CRLF line ends.
+	text := strings.ReplaceAll(string(doc), "\r\n", "\n")
+	_, after, ok := strings.Cut(text, "<!-- example:print -->")
 	if !ok {
 		t.Fatal("docs/PROTOCOL.md has no <!-- example:print --> marker")
 	}

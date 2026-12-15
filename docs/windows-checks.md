@@ -128,7 +128,9 @@ normal user.
    `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Version 1.0.0`
    - It warns "No -UpdateKey: this build will not update itself", prints
      "trayspool_core.dll imports: ..." (only system and UCRT DLLs; it fails if libgcc or
-     libwinpthread appear), fetches PDFium and its licences, builds the app, and ends with
+     libwinpthread appear; without objdump it only warns, but fails with `-RequireImportCheck`
+     or when `$env:CI` is set), fetches PDFium and its licences, builds the app, prints
+     "Visual C++ runtime from ...\VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT", and ends with
      "Built ...\dist\trayspool-1.0.0-windows-x64.zip (NN MB)", its SHA-256, the manifest URL
      `https://github.com/hmmdlthf/trayspool/releases/latest/download/latest.json` and "Updates: off".
    - Record the size: it must be under 60 MB (the script fails above that).
@@ -138,7 +140,9 @@ normal user.
    `Uninstall TraySpool.cmd`, `install.ps1`, `trust-cert.ps1`, `uninstall.ps1`,
    `trayspool-launch.exe`, `trayspool-cert.exe` and `app-1.0.0\`.
    - `app-1.0.0\` has `trayspool.exe`, `trayspool_core.dll`, `pdfium.dll`, `cnativeapi.dll`,
-     `flutter_windows.dll`, `data\` and `licenses\`.
+     `flutter_windows.dll`, `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, `data\` and
+     `licenses\` (which also has `msvc\README.txt`, plus any licence file found in the redist
+     folder: record whether there was one).
    - `app-1.0.0\licenses\` has `pdfium\LICENSE` plus PDFium's bundled licences, `webview2\`,
      `cnativeapi\`, `nativeapi\`, `go\go\LICENSE` and one `go\<module>\` folder per Go module,
      `fonts\OFL.txt`, `flutter\`, `dart\` and `README.txt`.
@@ -164,7 +168,10 @@ Use the zip from 4.1 or 4.3. Make sure no development copy of TraySpool is runni
 
 1. Download or copy the zip, right-click > Extract All, and double-click **Install TraySpool**.
    - If the zip came from the internet: SmartScreen's "More info" > "Run anyway".
-   - One UAC prompt for "Windows PowerShell". Say Yes.
+   - One UAC prompt for "Windows PowerShell". Click "Show more details": the program is
+     `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` with
+     `-NoProfile -ExecutionPolicy Bypass -EncodedCommand <long base64>`, and no `-File` (the
+     elevated PowerShell reads no file). Say Yes.
    - The window ends with "TraySpool 1.0.0 is installed and running", "Starts at sign-in: yes" and
      "Secure connections: on (wss://127.0.0.1:17891)", then "Press any key to continue".
 2. Files and settings:
@@ -181,6 +188,8 @@ Use the zip from 4.1 or 4.3. Make sure no development copy of TraySpool is runni
    - `current` is `app-1.0.0`.
    - The Run value is `"C:\Users\<you>\AppData\Local\Programs\TraySpool\trayspool-launch.exe" --background`.
    - The shortcut exists; the Zone.Identifier line prints nothing (the files are unblocked).
+   - Quit TraySpool from the tray and start it from the Start menu → the window opens (the
+     shortcut has no `--background`; only the Run value has it).
 3. The certificate:
    ```powershell
    & "$root\trayspool-cert.exe" show "$env:LOCALAPPDATA\TraySpool\tls"
@@ -198,7 +207,26 @@ Use the zip from 4.1 or 4.3. Make sure no development copy of TraySpool is runni
    `Get-ChildItem Cert:\LocalMachine\Root | ? Subject -eq 'CN=TraySpool local (127.0.0.1)' | Remove-Item`),
    run **Install TraySpool**, and say No → "Secure connections: off (the admin prompt was
    declined)", and the app still runs and prints over `ws://`. Run it again and say Yes.
-7. Upgrade by installer: build 1.0.1 (4.1 with `-Version 1.0.1`) and install it over 1.0.0 →
+7. A bad certificate never reaches the prompt: quit TraySpool, remove the trusted certificate
+   (elevated, by the thumbprint from 5.3: `Remove-Item Cert:\LocalMachine\Root\<thumbprint>`), and
+   replace `$env:LOCALAPPDATA\TraySpool\tls\cert.cer` with any other certificate file (for
+   example one exported from `certmgr.msc`). Run **Install TraySpool** → no UAC prompt;
+   "Secure connections: off (the certificate file does not match the certificate that was made)".
+   Delete the whole `tls` folder and run it again → a new certificate, one prompt, "on".
+8. A replaced certificate is untrusted: note the thumbprint from 5.3, quit TraySpool and delete
+   only `$env:LOCALAPPDATA\TraySpool\tls\cert.pem` (keep `cert.cer`), so `trayspool-cert make`
+   makes a new certificate. Run **Install TraySpool** → one prompt; afterwards only the new
+   thumbprint is in `Cert:\LocalMachine\Root` (the old one was removed by its thumbprint), and
+   `tls\previous-thumbprints.txt` is gone.
+9. Two Windows users (optional): sign in as a second user, install there too. Each user's
+   `trayspool-cert show` thumbprint is in `Cert:\LocalMachine\Root` (two TraySpool certificates).
+   Uninstall as the second user → only that user's thumbprint is removed; the first user's
+   `wss://127.0.0.1:17891` still works.
+10. Clean PC: in Windows Sandbox (it has no Visual C++ redistributable), or on a VM where
+    `Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue`
+    prints nothing, install from the zip → TraySpool starts, the tray icon appears and the window
+    opens from the Start menu (no "VCRUNTIME140.dll was not found" or "MSVCP140.dll" error).
+11. Upgrade by installer: build 1.0.1 (4.1 with `-Version 1.0.1`) and install it over 1.0.0 →
    `$root` holds `app-1.0.1` only, `current` is `app-1.0.1`, Settings shows 1.0.1, and the allowed
    sites and history are kept.
 
@@ -381,9 +409,11 @@ and serve both files over https.
 
 ## 8. Uninstall (T13)
 
-1. Double-click **Uninstall TraySpool** in `$root` (or the unzipped folder). One UAC prompt; say
-   Yes. The window ends with "TraySpool is uninstalled", the certificate "removed" and the data
-   "kept".
+1. Double-click **Uninstall TraySpool** in `$root` (or the unzipped folder). One UAC prompt
+   ("Show more details" shows `powershell.exe ... -EncodedCommand ...`, no `-File`); say Yes. The
+   window ends with "TraySpool is uninstalled", the certificate "removed" and the data "kept", and
+   then stays open at "Press any key to continue" (no "The batch file cannot be found." line), also
+   when started from `$root`.
 2. Check:
    ```powershell
    Get-Process trayspool -ErrorAction SilentlyContinue
@@ -399,5 +429,7 @@ and serve both files over https.
 4. From the unzipped folder: `powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData`
    → no UAC prompt (nothing left to untrust); `Test-Path "$env:LOCALAPPDATA\TraySpool"` → `False`.
 5. Declining: reinstall, run **Uninstall TraySpool** and say No → the summary says the certificate
-   is "still trusted", and everything else is removed. Run it again and say Yes.
+   is "still trusted", and everything else is removed. Run it again from the unzipped folder and
+   say Yes. With `-RemoveData` and No, the data is "kept, because the certificate is still
+   trusted".
 6. Clean up the test printers (1.2) when done.

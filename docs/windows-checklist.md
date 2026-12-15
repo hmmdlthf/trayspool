@@ -13,6 +13,8 @@ The developer checks, item by item with commands, are in [windows-checks.md](win
       **Install TraySpool**. Windows SmartScreen shows "Windows protected your PC": click
       **More info**, then **Run anyway**. (The app is not code-signed yet.)
 - [ ] Exactly **one** admin prompt appears (User Account Control, "Windows PowerShell"). Click Yes.
+      (On a PC that never had Visual Studio or the Visual C++ redistributable, TraySpool still
+      starts: it brings its own runtime.)
 - [ ] The installer window ends with "TraySpool X.Y.Z is installed and running" and
       "Secure connections: on (wss://127.0.0.1:17891)", then "Press any key".
 - [ ] `certlm.msc` > Trusted Root Certification Authorities > Certificates holds one
@@ -31,8 +33,9 @@ The developer checks, item by item with commands, are in [windows-checks.md](win
       "TraySpool".
 - [ ] Left-click opens the window; closing the window hides it to the tray; right-click shows
       "Open TraySpool" and "Quit".
-- [ ] TraySpool is in the Start menu. Starting it from there while it runs brings the window
-      forward; there is still one `trayspool.exe` in Task Manager.
+- [ ] TraySpool is in the Start menu. Starting it from there opens the window: when it is not
+      running, it starts with its window open; when it runs, the window comes forward, and there is
+      still one `trayspool.exe` in Task Manager.
 
 ## The prompt comes in front of the browser
 

@@ -12,12 +12,15 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$subject = 'CN=TraySpool local (127.0.0.1)'
 $root = Join-Path $env:LOCALAPPDATA 'Programs\TraySpool'
 $dataRoot = Join-Path $env:LOCALAPPDATA 'TraySpool'
+$tlsDir = Join-Path $dataRoot 'tls'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'TraySpool.lnk'
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+# Invoke-TraySpoolTrust and the thumbprint helpers, loaded before the install folder goes.
+. (Join-Path $PSScriptRoot 'trust-cert.ps1')
 
 # Stops every TraySpool process started from $root (the app, its launcher) and waits for them.
 function Stop-TraySpool {
@@ -31,8 +34,17 @@ function Stop-TraySpool {
     $procs | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
 }
 
-function Get-TraySpoolCerts {
-    Get-ChildItem -LiteralPath 'Cert:\LocalMachine\Root' | Where-Object { $_.Subject -eq $subject }
+# This user's TraySpool certificates still in LocalMachine\Root: the current one in the tls
+# folder and the earlier ones recorded there. Never another Windows user's.
+function Get-TrustedThumbprints {
+    $thumbs = @(Get-PreviousThumbprints $tlsDir)
+    try {
+        $cert = Get-TraySpoolCert $tlsDir
+        if ($cert) { $thumbs += $cert.Thumbprint.ToUpperInvariant() }
+    } catch {
+        Write-Host "TraySpool's certificate file can't be read: $($_.Exception.Message)"
+    }
+    return @($thumbs | Sort-Object -Unique | Where-Object { Test-Path -LiteralPath "Cert:\LocalMachine\Root\$_" })
 }
 
 Write-Host "Uninstalling TraySpool for $env:USERNAME"
@@ -44,18 +56,15 @@ Stop-TraySpool
 Remove-ItemProperty -LiteralPath $runKey -Name 'TraySpool' -ErrorAction SilentlyContinue
 if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut -Force }
 
-# The certificates, before the install folder (which may hold trust-cert.ps1) goes.
+# This user's certificates, by thumbprint.
 $certs = 'none were trusted'
-if (@(Get-TraySpoolCerts).Count -gt 0) {
+$trusted = @(Get-TrustedThumbprints)
+if ($trusted.Count -gt 0) {
     Write-Host 'Windows will now ask for permission to stop trusting TraySpool''s certificate.'
-    $trust = Join-Path $PSScriptRoot 'trust-cert.ps1'
-    try {
-        Start-Process -FilePath $powershell -Verb RunAs -Wait -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$trust`"", '-Remove') | Out-Null
-    } catch {
-        Write-Host 'The admin prompt was declined.'
-    }
-    if (@(Get-TraySpoolCerts).Count -eq 0) {
+    $failed = Invoke-TraySpoolTrust $null $trusted
+    if ($failed) { Write-Host "Not removed: $failed." }
+    Update-PreviousThumbprints $tlsDir
+    if (@(Get-TrustedThumbprints).Count -eq 0) {
         $certs = 'removed'
     } else {
         $certs = 'still trusted: run "Uninstall TraySpool" again and say Yes to the admin prompt'
@@ -78,7 +87,10 @@ if (Test-Path -LiteralPath $root) {
 }
 
 $data = 'kept (run uninstall.ps1 -RemoveData to remove it)'
-if ($RemoveData) {
+if ($RemoveData -and $certs -like 'still trusted*') {
+    # The tls folder says which certificates are this user's: keep it until they are removed.
+    $data = 'kept, because the certificate is still trusted'
+} elseif ($RemoveData) {
     Remove-Item -LiteralPath $dataRoot -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $dataRoot) {
         $data = 'partly removed: some files were in use. Sign out and in, then delete the folder'

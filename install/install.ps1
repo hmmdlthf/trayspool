@@ -2,9 +2,9 @@
 # unzipped release). Safe to run again: it repairs or upgrades an existing install.
 #   - the app goes to %LOCALAPPDATA%\Programs\TraySpool, its data to %LOCALAPPDATA%\TraySpool;
 #   - it makes a certificate for 127.0.0.1 on this PC and asks Windows, in one admin prompt, to
-#     trust that one certificate (never a certificate authority). Declining it leaves secure
-#     (wss://) connections off; everything else works;
-#   - TraySpool starts at sign-in and is in the Start menu.
+#     trust that one certificate (never a certificate authority) in LocalMachine\Root.
+#     Declining it leaves secure (wss://) connections off; everything else works;
+#   - TraySpool starts at sign-in, hidden in the tray, and is in the Start menu.
 # Run it with "Install TraySpool.cmd", or:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
 # Windows PowerShell 5.1. Runs as the user, without admin rights.
@@ -17,7 +17,9 @@ $tlsDir = Join-Path $env:LOCALAPPDATA 'TraySpool\tls'
 $launcher = Join-Path $root 'trayspool-launch.exe'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'TraySpool.lnk'
-$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+# Test-TraySpoolCert, Invoke-TraySpoolTrust and the thumbprint helpers.
+. (Join-Path $PSScriptRoot 'trust-cert.ps1')
 
 # Stops every TraySpool process started from $root (the app, its launcher) and waits for them.
 function Stop-TraySpool {
@@ -66,48 +68,60 @@ foreach ($f in 'trayspool-launch.exe', 'trayspool-cert.exe', 'trust-cert.ps1', '
 [IO.File]::WriteAllText((Join-Path $root 'current'), $appName)
 Get-ChildItem -LiteralPath $root -Recurse -File | Unblock-File
 
-# 3. The certificate for wss://127.0.0.1:17891, made on this PC. Its private key stays here.
+# 3. The certificate for wss://127.0.0.1:17891, made on this PC. Its private key stays here. When
+# it replaces an older one, the older thumbprint is recorded so that step 4 untrusts it.
 $secure = 'off'
 $secureWhy = ''
-$thumbprint = ''
+$cert = $null
+$before = $null
+try { $before = Get-TraySpoolCert $tlsDir } catch { $before = $null }
 $certJson = & (Join-Path $root 'trayspool-cert.exe') make $tlsDir
-if ($LASTEXITCODE -eq 0) {
-    $thumbprint = [string](($certJson | Out-String) | ConvertFrom-Json).Thumbprint
-} else {
+if ($LASTEXITCODE -ne 0) {
     $secureWhy = 'the certificate could not be made'
+} else {
+    $thumbprint = [string](($certJson | Out-String) | ConvertFrom-Json).Thumbprint
+    try { $cert = Get-TraySpoolCert $tlsDir } catch { $cert = $null }
+    if ($before -and $before.Thumbprint -ne $thumbprint) { Add-PreviousThumbprint $tlsDir $before.Thumbprint }
+    if (-not $cert -or $cert.Thumbprint -ne $thumbprint) {
+        $secureWhy = 'the certificate file does not match the certificate that was made'
+        $cert = $null
+    } else {
+        $why = Test-TraySpoolCert $cert
+        if ($why) {
+            $secureWhy = "the certificate is not valid: $why"
+            $cert = $null
+        }
+    }
 }
 
-# 4. Trust it: the one admin prompt.
-if ($thumbprint) {
-    if (Test-Trusted $thumbprint) {
+# 4. Trust it, and untrust this user's older ones: the one admin prompt, only when needed.
+if ($cert) {
+    $stale = @(Get-PreviousThumbprints $tlsDir | Where-Object { Test-Trusted $_ })
+    if ((Test-Trusted $cert.Thumbprint) -and $stale.Count -eq 0) {
         $secure = 'on'
     } else {
         Write-Host ''
         Write-Host 'Windows will now ask for permission to trust the certificate TraySpool just made on this PC.'
         Write-Host 'It is for 127.0.0.1 (this PC only) and is not a certificate authority. Say No to skip secure connections.'
-        $trust = Join-Path $root 'trust-cert.ps1'
-        $cer = Join-Path $tlsDir 'cert.cer'
-        try {
-            $p = Start-Process -FilePath $powershell -Verb RunAs -Wait -PassThru -ArgumentList @(
-                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$trust`"", '-CerPath', "`"$cer`"")
-            if (Test-Trusted $thumbprint) {
-                $secure = 'on'
-            } else {
-                $secureWhy = "trusting the certificate failed (exit code $($p.ExitCode))"
-            }
-        } catch {
-            $secureWhy = 'the admin prompt was declined'
+        $failed = Invoke-TraySpoolTrust $cert $stale
+        Update-PreviousThumbprints $tlsDir
+        if (Test-Trusted $cert.Thumbprint) {
+            $secure = 'on'
+        } elseif ($failed) {
+            $secureWhy = $failed
+        } else {
+            $secureWhy = 'the certificate was not added'
         }
     }
 }
 
-# 5. Start at sign-in, and a Start-menu shortcut, both through the launcher.
+# 5. Start at sign-in (hidden, in the tray), and a Start-menu shortcut that opens the window,
+# both through the launcher.
 if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
 Set-ItemProperty -LiteralPath $runKey -Name 'TraySpool' -Value "`"$launcher`" --background"
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($shortcut)
 $lnk.TargetPath = $launcher
-$lnk.Arguments = '--background'
 $lnk.WorkingDirectory = $root
 $lnk.Description = 'TraySpool: print from websites to this computer''s printers'
 $lnk.Save()

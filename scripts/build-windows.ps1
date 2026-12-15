@@ -2,7 +2,7 @@
 #   dist\TraySpool-<Version>\                  the folder users unzip
 #   dist\trayspool-<Version>-windows-x64.zip   that folder, zipped (at most 60 MB)
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Version 1.2.0 [-UpdateKey <base64>] [-ManifestUrl <https url>]
+#   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Version 1.2.0 [-UpdateKey <base64>] [-ManifestUrl <https url>] [-RequireImportCheck]
 #
 # -UpdateKey is the base64 ed25519 PUBLIC key from "trayspool-release keygen"; without it the
 # build never updates itself. The private key is never needed here: the owner signs latest.json
@@ -10,11 +10,14 @@
 #
 # Needs, on PATH: Go 1.26+, MinGW-w64 gcc (cgo, for the core DLL), Flutter 3.50 with the Visual
 # Studio C++ tools, and Windows 10 1803+ (tar.exe). objdump (it comes with MinGW) is used to
-# check that the DLL needs no MinGW runtime DLLs. Windows PowerShell 5.1; no admin rights.
+# check that the DLL needs no MinGW runtime DLLs; without it the build only warns, unless
+# -RequireImportCheck is given or $env:CI is set. The Visual C++ runtime DLLs the app needs are
+# copied in from Visual Studio's redist folder. Windows PowerShell 5.1; no admin rights.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$UpdateKey = '',
-    [string]$ManifestUrl = 'https://github.com/hmmdlthf/trayspool/releases/latest/download/latest.json'
+    [string]$ManifestUrl = 'https://github.com/hmmdlthf/trayspool/releases/latest/download/latest.json',
+    [switch]$RequireImportCheck
 )
 
 Set-StrictMode -Version Latest
@@ -56,6 +59,36 @@ function Copy-Licenses([string]$From, [string]$To, [string]$Name) {
     if ($files.Count -eq 0) { throw "no licence file found for $Name in $From" }
     New-Item -ItemType Directory -Path $To -Force | Out-Null
     foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination $To -Force }
+}
+
+# The Visual C++ runtime DLLs that trayspool.exe, flutter_windows.dll and the plugins need.
+$vcRuntime = 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
+
+# The x64 Microsoft.VC14*.CRT folder of the newest Visual Studio redist: $env:VCToolsRedistDir
+# in a developer prompt, otherwise found with vswhere.
+function Find-VCRuntime {
+    $redists = @()
+    if ($env:VCToolsRedistDir) { $redists += $env:VCToolsRedistDir }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        foreach ($vs in @(& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) {
+            $msvc = Join-Path $vs 'VC\Redist\MSVC'
+            if (Test-Path -LiteralPath $msvc) {
+                $redists += @(Get-ChildItem -LiteralPath $msvc -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+                        Sort-Object { [version]$_.Name } -Descending | ForEach-Object { $_.FullName })
+            }
+        }
+    }
+    foreach ($r in $redists) {
+        $x64 = Join-Path $r 'x64'
+        if (-not (Test-Path -LiteralPath $x64)) { continue }
+        foreach ($crt in @(Get-ChildItem -LiteralPath $x64 -Directory -Filter 'Microsoft.VC14*.CRT' | Sort-Object Name -Descending)) {
+            if (@($vcRuntime | Where-Object { -not (Test-Path -LiteralPath (Join-Path $crt.FullName $_)) }).Count -eq 0) {
+                return $crt.FullName
+            }
+        }
+    }
+    throw 'the Visual C++ runtime (x64 Microsoft.VC14*.CRT in Visual Studio''s VC\Redist\MSVC) was not found: install Visual Studio''s C++ tools'
 }
 
 foreach ($f in 'install.ps1', 'trust-cert.ps1', 'uninstall.ps1', 'Install TraySpool.cmd', 'Uninstall TraySpool.cmd') {
@@ -103,6 +136,7 @@ try {
         if ($mingw.Count -gt 0) { throw "trayspool_core.dll needs MinGW runtime DLLs: $($mingw -join ', ')" }
         Write-Host "trayspool_core.dll imports: $($imports -join ', ')"
     } else {
+        if ($RequireImportCheck -or $env:CI) { throw 'objdump is not on PATH, so the DLL''s imports cannot be checked' }
         Write-Warning 'objdump is not on PATH: not checking the DLL for MinGW runtime imports.'
     }
     Invoke-Checked 'fetching PDFium' {
@@ -172,8 +206,29 @@ try {
         '..\data\flutter_assets\NOTICES.Z (a zlib-compressed text file).'
     )
 
-    # 4. The folder users unzip: install files, launcher, certificate tool and app-<Version>.
+    # 4. The folder users unzip: install files, launcher, certificate tool and app-<Version>,
+    # with the Visual C++ runtime beside trayspool.exe (app-local, so the PC needs no VC++
+    # redistributable).
     Copy-Item -LiteralPath $release -Destination $appDir -Recurse
+    $crt = Find-VCRuntime
+    Write-Host "Visual C++ runtime from $crt"
+    foreach ($f in $vcRuntime) {
+        Copy-Item -LiteralPath (Join-Path $crt $f) -Destination $appDir -Force
+        if (-not (Test-Path -LiteralPath (Join-Path $appDir $f))) { throw "$f is missing from $appDir" }
+    }
+    $msvcLicenses = Join-Path $licenses 'msvc'
+    New-Item -ItemType Directory -Path $msvcLicenses | Out-Null
+    foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path -Parent (Split-Path -Parent $crt)) -File |
+                Where-Object { $_.Name -match '(?i)licen[cs]e|eula|redist.*\.txt' })) {
+        Copy-Item -LiteralPath $f.FullName -Destination $msvcLicenses
+    }
+    Set-Content -LiteralPath (Join-Path $msvcLicenses 'README.txt') -Encoding Ascii -Value @(
+        "$($vcRuntime -join ', ') are the Microsoft Visual C++ runtime, copied from",
+        "$crt.",
+        'Copyright (c) Microsoft Corporation. They are Distributable Code under the Microsoft Visual',
+        'Studio license terms (https://visualstudio.microsoft.com/license-terms/), listed as',
+        'redistributable in https://learn.microsoft.com/visualstudio/releases/2022/redistribution.'
+    )
     Copy-Item -LiteralPath $licenses -Destination (Join-Path $appDir 'licenses') -Recurse
     foreach ($f in 'install.ps1', 'trust-cert.ps1', 'uninstall.ps1', 'Install TraySpool.cmd', 'Uninstall TraySpool.cmd') {
         Copy-Item -LiteralPath (Join-Path $repo "install\$f") -Destination $out
