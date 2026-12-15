@@ -296,9 +296,13 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           ListTile(
             title: Text('Secure connections (wss): ${secure ? 'On' : 'Off'}'),
-            subtitle: secure
-                ? null
-                : const Text('Run the TraySpool setup again to turn this on.'),
+            // Listening is not the same as trusted: browsers refuse the certificate unless it
+            // was approved when TraySpool was installed.
+            subtitle: Text(
+              secure
+                  ? 'Browsers accept them only if you approved the certificate during setup.'
+                  : 'Run the TraySpool setup again to turn this on.',
+            ),
           ),
         ],
         SwitchListTile(

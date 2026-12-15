@@ -73,6 +73,13 @@ void main() {
     await _show(tester, core);
 
     expect(find.text('Secure connections (wss): On'), findsOneWidget);
+    // wss listening does not mean browsers trust it: that needs the certificate approved.
+    expect(
+      find.text(
+        'Browsers accept them only if you approved the certificate during setup.',
+      ),
+      findsOneWidget,
+    );
     expect(
       find.text('Run the TraySpool setup again to turn this on.'),
       findsNothing,

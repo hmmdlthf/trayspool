@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -194,6 +195,38 @@ void main() {
     expect(_params(core, 'testPrint'), [
       {'printer': 'Office'},
     ]);
+    expect(find.text('Test page sent to Office'), findsOneWidget);
+  });
+
+  testWidgets('Test print is off for that printer until its call ends', (
+    tester,
+  ) async {
+    final sent = Completer<void>();
+    final core = FakeCore(
+      results: {
+        'printers': [_printer('Office'), _printer('Kitchen')],
+        'roles': _noRoles,
+        'testPrint': (Map<String, dynamic>? p) => sent.future,
+      },
+    );
+    await _show(tester, core);
+    final buttons = find.widgetWithText(OutlinedButton, 'Test print');
+    OutlinedButton button(int i) => tester.widget(buttons.at(i));
+
+    // A double-click on Office's button.
+    await tester.tap(buttons.at(0));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(buttons.at(0), warnIfMissed: false);
+    await tester.pump();
+    expect(_params(core, 'testPrint'), [
+      {'printer': 'Office'},
+    ]);
+    expect(button(0).onPressed, isNull);
+    expect(button(1).onPressed, isNotNull);
+
+    sent.complete();
+    await tester.pumpAndSettle();
+    expect(button(0).onPressed, isNotNull);
     expect(find.text('Test page sent to Office'), findsOneWidget);
   });
 

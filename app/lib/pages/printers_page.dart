@@ -32,6 +32,8 @@ class _PrintersPageState extends State<PrintersPage> {
   Map<String, String> _roleMap = const {};
   bool _loaded = false;
   String? _loadError;
+  // Printers whose test print is on its way; their Test print button is off until it ends.
+  final Set<String> _testing = {};
   late final AppLifecycleListener _lifecycle;
 
   Core get _core => widget.core;
@@ -100,11 +102,16 @@ class _PrintersPageState extends State<PrintersPage> {
   }
 
   Future<void> _testPrint(String name) async {
+    if (!_testing.add(name)) return;
+    setState(() {});
     try {
       await _core.call('testPrint', {'printer': name});
       if (mounted) _say('Test page sent to $name');
     } on CoreException catch (e) {
       if (mounted) _say("TraySpool can't print to $name: ${e.message}");
+    } finally {
+      _testing.remove(name);
+      if (mounted) setState(() {});
     }
   }
 
@@ -229,7 +236,9 @@ class _PrintersPageState extends State<PrintersPage> {
               spacing: 8,
               children: [
                 OutlinedButton(
-                  onPressed: () => _testPrint(name),
+                  onPressed: _testing.contains(name)
+                      ? null
+                      : () => _testPrint(name),
                   child: const Text('Test print'),
                 ),
                 if (receipt)
