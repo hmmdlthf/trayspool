@@ -23,8 +23,8 @@ import (
 )
 
 // afterUpdateWait is how long the launcher waits after an update before removing the old
-// version: longer than the app's 15 s wait for the old one to quit.
-const afterUpdateWait = 30 * time.Second
+// version: longer than the app's 45 s wait for the old one to quit.
+const afterUpdateWait = 60 * time.Second
 
 func main() {
 	self, err := os.Executable()

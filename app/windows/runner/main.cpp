@@ -22,10 +22,10 @@ bool HasArg(const std::vector<std::string>& args, const char* name) {
 
 // Takes the single-instance mutex. Returns false when another instance holds it. With
 // |wait| (after an update, while the old version is closing), tries again every 250 ms for
-// up to 15 s first. |*mutex| is the held handle, or null if the mutex could not be made at
+// up to 45 s first: the old version may take 10 s or more to stop. |*mutex| is the held handle, or null if the mutex could not be made at
 // all; then this instance runs without the check.
 bool TakeInstanceMutex(bool wait, HANDLE* mutex) {
-  const ULONGLONG deadline = ::GetTickCount64() + 15000;
+  const ULONGLONG deadline = ::GetTickCount64() + 45000;
   for (;;) {
     HANDLE m = ::CreateMutexW(nullptr, FALSE, kInstanceMutex);
     if (m == nullptr) {
