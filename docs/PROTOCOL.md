@@ -131,6 +131,12 @@ let your site avoid knowing printer names.
 | `raw` | a base64 string of bytes sent to the printer unchanged (for example ESC/POS you built yourself) |
 | `html` | `{"html": "<p>...</p>"}` or `{"url": "https://..."}`; the bridge draws the page to a PDF and prints that. Not every bridge build can print HTML; if not, the job fails with "html printing is not available" |
 
+Rules for `html` data, checked when the message arrives (a broken one is answered with a `bad_request` error and is not queued):
+
+- It is an object with exactly one of `html` and `url`, and that one is not empty.
+- `html` is at most 5 MiB.
+- `url` is an absolute `http` or `https` URL on the same origin as the page that sent the job (same scheme, host and port; `HTTPS://Shop.Example:443/r` matches `https://shop.example`). `file://` and other-site URLs are refused.
+
 `options` (all optional):
 
 | Field | Meaning |

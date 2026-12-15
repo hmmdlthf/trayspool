@@ -405,6 +405,12 @@ func (l *Local) handle(c *conn, origin string, b []byte) bool {
 			l.fail(c, origin, CodeBadRequest, err.Error())
 			return true
 		}
+		if m.Kind == protocol.KindHTML {
+			if err := protocol.ValidateHTML(origin, m.Data); err != nil {
+				l.fail(c, origin, CodeBadRequest, err.Error())
+				return true
+			}
+		}
 		if err := l.Store.TouchSite(origin); err != nil {
 			log.Printf("server: recording use of %s: %v", origin, err)
 		}

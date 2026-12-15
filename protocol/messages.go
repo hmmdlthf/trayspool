@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 )
 
 // Version is the protocol version string.
@@ -163,4 +165,65 @@ type Error struct {
 	Type    string `json:"type"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// MaxHTMLBytes is the most HTML text an html print may carry.
+const MaxHTMLBytes = 5 << 20
+
+// NormalizeOrigin reduces an origin to scheme://host[:port], lower case, without path, query,
+// trailing slash or default port. It is the one definition of "the same origin" in the bridge.
+func NormalizeOrigin(origin string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("protocol: invalid origin %q", origin)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") { // IPv6 literal
+		host = "[" + host + "]"
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host, nil
+}
+
+// ValidateHTML checks the data of an html print sent by origin. data is {"html": ...} or
+// {"url": ...} with exactly one of them non-empty. html is at most MaxHTMLBytes. url is an
+// absolute http or https URL with the same origin as origin.
+func ValidateHTML(origin string, data json.RawMessage) error {
+	var h struct {
+		HTML string `json:"html"`
+		URL  string `json:"url"`
+	}
+	if err := json.Unmarshal(data, &h); err != nil {
+		return errors.New("html data must be an object with html or url")
+	}
+	switch {
+	case h.HTML != "" && h.URL != "":
+		return errors.New("html data takes html or url, not both")
+	case h.HTML == "" && h.URL == "":
+		return errors.New("html data needs html or url")
+	case len(h.HTML) > MaxHTMLBytes:
+		return fmt.Errorf("html is larger than %d MiB", MaxHTMLBytes>>20)
+	case h.HTML != "":
+		return nil
+	}
+	u, err := url.Parse(h.URL)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return errors.New("html url must be an absolute http or https URL")
+	}
+	got, err := NormalizeOrigin(h.URL)
+	if err != nil {
+		return errors.New("html url must be an absolute http or https URL")
+	}
+	want, err := NormalizeOrigin(origin)
+	if err != nil || got != want {
+		return errors.New("html url must be on the same site as the page that sent it")
+	}
+	return nil
 }

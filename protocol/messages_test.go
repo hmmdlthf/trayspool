@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -105,5 +106,45 @@ func TestOptionsValidate(t *testing.T) {
 		if err := o.Validate(); err == nil {
 			t.Errorf("%+v accepted", o)
 		}
+	}
+}
+
+func TestValidateHTML(t *testing.T) {
+	const origin = "https://shop.example"
+	big := strings.Repeat("x", MaxHTMLBytes+1)
+	bigOK := strings.Repeat("x", MaxHTMLBytes)
+	tests := []struct {
+		name, data string
+		wantErr    bool
+	}{
+		{"both", `{"html":"<p>","url":"https://shop.example/r"}`, true},
+		{"neither", `{}`, true},
+		{"empty strings", `{"html":"","url":""}`, true},
+		{"not an object", `"x"`, true},
+		{"html too big", `{"html":"` + big + `"}`, true},
+		{"html at limit", `{"html":"` + bigOK + `"}`, false},
+		{"file url", `{"url":"file:///c:/x"}`, true},
+		{"other origin", `{"url":"https://other.example/x"}`, true},
+		{"other scheme", `{"url":"http://shop.example/x"}`, true},
+		{"relative url", `{"url":"/r/1"}`, true},
+		{"ok url", `{"url":"https://shop.example/r/1"}`, false},
+		{"ok url normalised", `{"url":"HTTPS://Shop.Example:443/r"}`, false},
+		{"ok html", `{"html":"<p>x</p>"}`, false},
+	}
+	for _, tc := range tests {
+		err := ValidateHTML(origin, json.RawMessage(tc.data))
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err = %v, wantErr %v", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestNormalizeOrigin(t *testing.T) {
+	got, err := NormalizeOrigin(" HTTPS://Shop.Example:443/a?b ")
+	if err != nil || got != "https://shop.example" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := NormalizeOrigin("shop.example"); err == nil {
+		t.Fatal("want error")
 	}
 }

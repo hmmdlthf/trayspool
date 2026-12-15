@@ -630,3 +630,37 @@ func TestAskCooldownDefault(t *testing.T) {
 		t.Errorf("DefaultAskCooldown = %v", DefaultAskCooldown)
 	}
 }
+
+func TestPrintHTMLOtherOriginRejected(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+	for _, data := range []string{
+		`{"url":"https://other.example/x"}`,
+		`{"url":"file:///c:/x"}`,
+		`{"html":"<p>","url":"` + site + `/r"}`,
+		`{}`,
+	} {
+		m := printMsg("h1", nil)
+		m.Kind = protocol.KindHTML
+		m.Data = json.RawMessage(data)
+		if err := c.WriteJSON(m); err != nil {
+			t.Fatal(err)
+		}
+		if e := readError(t, c); e.Code != CodeBadRequest || e.Message == "" {
+			t.Fatalf("%s: error = %+v", data, e)
+		}
+	}
+	// Nothing was queued: the next message is the printer list, not a job status.
+	if err := c.WriteJSON(protocol.PrintersList{Type: protocol.TypePrintersList}); err != nil {
+		t.Fatal(err)
+	}
+	var p protocol.Printers
+	readJSON(t, c, &p)
+	if p.Type != protocol.TypePrinters {
+		t.Fatalf("next message = %+v", p)
+	}
+	if n := len(r.spooler.Calls()); n != 0 {
+		t.Fatalf("spooler got %d calls", n)
+	}
+}

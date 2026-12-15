@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -420,5 +421,137 @@ func TestRunIsSingleUse(t *testing.T) {
 	stop()
 	if err := b.Run(context.Background()); err == nil {
 		t.Error("Run after stopping: want an error")
+	}
+}
+
+func TestOnStatusSeesEveryStatus(t *testing.T) {
+	var mu sync.Mutex
+	var states []string
+	done := make(chan struct{})
+	b, _ := newBridge(t, func(c *Config) {
+		c.PlainAddr = "127.0.0.1:0"
+		c.OnStatus = func(origin string, s protocol.JobStatus) {
+			if origin != allowedOrigin || s.ID != "os1" {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			states = append(states, s.State)
+			if s.State == protocol.StateDone {
+				close(done)
+			}
+		}
+	})
+	runBridge(t, b)
+	c, _, err := websocket.DefaultDialer.Dial("ws://"+b.Addrs()[0], http.Header{"Origin": {allowedOrigin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	msg := protocol.Print{Type: protocol.TypePrint, ID: "os1", Kind: protocol.KindRaw,
+		Printer: protocol.Target{Name: "Office"}, Data: json.RawMessage(`"eA=="`)}
+	if err := c.WriteJSON(msg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no done status")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(states, ",") != "queued,printing,done" {
+		t.Fatalf("states = %v", states)
+	}
+}
+
+func TestBridgeRevokeClosesConnection(t *testing.T) {
+	b, _ := newBridge(t, func(c *Config) { c.PlainAddr = "127.0.0.1:0" })
+	runBridge(t, b)
+	c, _, err := websocket.DefaultDialer.Dial("ws://"+b.Addrs()[0], http.Header{"Origin": {allowedOrigin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := c.ReadMessage(); err != nil { // hello: the connection is registered
+		t.Fatal(err)
+	}
+	b.Store().SetSite(allowedOrigin, store.Blocked)
+	b.Revoke(allowedOrigin)
+	for {
+		_, _, err := c.ReadMessage()
+		if err == nil {
+			continue
+		}
+		var ce *websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != websocket.ClosePolicyViolation {
+			t.Fatalf("read error = %v, want close 1008", err)
+		}
+		return
+	}
+}
+
+func TestTestPrintSkipsSiteCheck(t *testing.T) {
+	sp := &job.FakeSpooler{Names: []string{"Receipt58", "Office"}}
+	b, err := New(Config{DataDir: t.TempDir(), Spooler: sp, Approver: refuse{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Store().SetReceipt(store.ReceiptPrinter{Name: "Receipt58", RollMM: 58}); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Store().Sites()) != 0 {
+		t.Fatal("test needs no stored site")
+	}
+	if err := b.TestPrint(context.Background(), "Receipt58"); err != nil {
+		t.Fatal(err)
+	}
+	calls := sp.Calls()
+	if len(calls) != 1 || calls[0].Method != "PrintRaw" || calls[0].Printer != "Receipt58" || len(calls[0].Bytes) == 0 {
+		t.Fatalf("receipt printer calls = %+v", calls)
+	}
+	if err := b.TestPrint(context.Background(), "Office"); err != nil {
+		t.Fatal(err)
+	}
+	calls = sp.Calls()
+	if len(calls) != 2 || calls[1].Method != "PrintImage" || calls[1].Printer != "Office" {
+		t.Fatalf("office printer calls = %+v", calls)
+	}
+	if err := b.TestPrint(context.Background(), "Nope"); err == nil {
+		t.Fatal("unknown printer must fail")
+	}
+}
+
+func TestPreviewReceipt(t *testing.T) {
+	b, _ := newBridge(t, nil)
+	for roll, width := range map[int]int{58: 384, 80: 576} {
+		data, err := b.PreviewReceipt(roll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("roll %d: not a PNG: %v", roll, err)
+		}
+		if cfg.Width != width || cfg.Height < 100 {
+			t.Errorf("roll %d: %dx%d, want width %d", roll, cfg.Width, cfg.Height, width)
+		}
+	}
+}
+
+func TestNewRejectsNonLoopbackAddr(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:0", "192.168.1.5:0", ":0", "localhost:0", "nonsense"} {
+		for _, field := range []string{"plain", "tls"} {
+			_, err := New(Config{DataDir: t.TempDir(), Spooler: &job.FakeSpooler{},
+				PlainAddr: map[bool]string{field == "plain": addr}[true],
+				TLSAddr:   map[bool]string{field == "tls": addr}[true]})
+			if err == nil {
+				t.Errorf("%s %q accepted", field, addr)
+			}
+		}
+	}
+	if _, err := New(Config{DataDir: t.TempDir(), Spooler: &job.FakeSpooler{}, PlainAddr: "127.0.0.1:0", TLSAddr: "[::1]:0"}); err != nil {
+		t.Fatalf("loopback rejected: %v", err)
 	}
 }
