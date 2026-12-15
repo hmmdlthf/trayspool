@@ -60,8 +60,9 @@ class HtmlRenderer {
   // Creates the environment and the controller on first use, then starts the job.
   void CreateWebView(const std::wstring& user_data_dir);
   void ConfigureWebView();
-  // Navigates to the job's page.
+  // Clears the profile, then navigates to the job's page.
   void Start();
+  void Navigate();
   void OnNavigationStarting(ICoreWebView2NavigationStartingEventArgs* args);
   void OnNavigationCompleted(ICoreWebView2NavigationCompletedEventArgs* args);
   void OnWebResourceRequested(ICoreWebView2WebResourceRequestedEventArgs* args);
@@ -80,6 +81,7 @@ class HtmlRenderer {
   Microsoft::WRL::ComPtr<ICoreWebView2Environment> environment_;
   Microsoft::WRL::ComPtr<ICoreWebView2Controller> controller_;
   Microsoft::WRL::ComPtr<ICoreWebView2> webview_;
+  Microsoft::WRL::ComPtr<ICoreWebView2Profile> profile_;
   std::wstring pages_dir_;
   bool creating_ = false;
   // Our own about:blank navigation after a job may start without a job.

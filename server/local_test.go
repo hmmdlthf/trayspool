@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -662,5 +664,129 @@ func TestPrintHTMLOtherOriginRejected(t *testing.T) {
 	}
 	if n := len(r.spooler.Calls()); n != 0 {
 		t.Fatalf("spooler got %d calls", n)
+	}
+}
+
+// dialWith dials the rig with Origin site and the extra headers h (Host goes in req.Host).
+func (r *rig) dialWith(t *testing.T, host, userAgent string) (*http.Response, error) {
+	t.Helper()
+	h := http.Header{"Origin": {site}}
+	if host != "" {
+		h.Set("Host", host)
+	}
+	if userAgent != "" {
+		h.Set("User-Agent", userAgent)
+	}
+	c, resp, err := websocket.DefaultDialer.Dial(r.url, h)
+	if c != nil {
+		c.Close()
+		return resp, nil
+	}
+	return resp, err
+}
+
+func TestHostMustBeLoopbackWithThePort(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	if err := r.store.SetSite(site, store.Allowed); err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(r.srv.URL, "http://"))
+	for _, host := range []string{
+		"localtest.me:" + port,
+		"127.0.0.1.nip.io:" + port,
+		"evil.example:" + port,
+		"evil.example",
+		"127.0.0.1:1",
+		"127.0.0.1",
+		"localhost.:" + port,
+		"127.0.0.2:" + port,
+	} {
+		resp, err := r.dialWith(t, host, "")
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("Host %q: response %v, err %v; want 403", host, resp, err)
+		}
+	}
+	for _, host := range []string{"127.0.0.1:" + port, "localhost:" + port, "LOCALHOST:" + port} {
+		if resp, err := r.dialWith(t, host, ""); err != nil {
+			t.Errorf("Host %q refused: %v %v", host, resp, err)
+		}
+	}
+	if n := ap.calls.Load(); n != 0 {
+		t.Fatalf("approver called %d times, want 0", n)
+	}
+}
+
+func TestIPv6LoopbackHostAccepted(t *testing.T) {
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 loopback:", err)
+	}
+	r := newRig(t, &fakeApprover{decision: store.Allowed})
+	if err := r.store.SetSite(site, store.Allowed); err != nil {
+		t.Fatal(err)
+	}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: r.local.Handler()}}
+	srv.Start()
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	c, resp, err := websocket.DefaultDialer.Dial(url, http.Header{"Origin": {site}})
+	if err != nil {
+		t.Fatalf("[::1] refused: %v %v", resp, err)
+	}
+	c.Close()
+}
+
+func TestRendererUserAgentRefused(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	if err := r.store.SetSite(site, store.Allowed); err != nil {
+		t.Fatal(err)
+	}
+	ua := "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0 Edg/131.0 " + RendererUserAgentToken
+	resp, err := r.dialWith(t, "", ua)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("renderer: response %v, err %v; want 403", resp, err)
+	}
+	if n := ap.calls.Load(); n != 0 {
+		t.Fatalf("approver called %d times, want 0", n)
+	}
+}
+
+func TestRendererOriginRefusedWithoutPrompt(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	for _, o := range []string{"https://trayspool-page.invalid", "HTTPS://TraySpool-Page.Invalid:443", "https://x.invalid"} {
+		expectRefused(t, r, o)
+	}
+	if n := ap.calls.Load(); n != 0 {
+		t.Fatalf("approver called %d times, want 0", n)
+	}
+	// Even if it was somehow stored as allowed.
+	if err := r.store.SetSite("https://trayspool-page.invalid", store.Allowed); err != nil {
+		t.Fatal(err)
+	}
+	expectRefused(t, r, "https://trayspool-page.invalid")
+}
+
+func TestPlainHTTPWithBadHostOrRendererRefused(t *testing.T) {
+	r := newRig(t, &fakeApprover{decision: store.Allowed})
+	for _, tc := range []struct{ host, ua string }{{"evil.example", ""}, {"", "x " + RendererUserAgentToken}} {
+		req, _ := http.NewRequest(http.MethodGet, r.srv.URL, nil)
+		if tc.host != "" {
+			req.Host = tc.host
+		}
+		if tc.ua != "" {
+			req.Header.Set("User-Agent", tc.ua)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || strings.Contains(string(body), "version") {
+			t.Fatalf("%+v: status %d body %q, want 403", tc, resp.StatusCode, body)
+		}
 	}
 }

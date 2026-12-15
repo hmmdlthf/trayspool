@@ -9,7 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +38,10 @@ const (
 	// 1009 close, so the sender finishes writing and can read the close frame.
 	lingerTime = 2 * time.Second
 )
+
+// RendererUserAgentToken is in the User-Agent of the app's own HTML renderer (WebView2). A page
+// being printed must never reach the bridge, so a request carrying it is refused.
+const RendererUserAgentToken = "TraySpoolRenderer/1"
 
 // Error codes sent in protocol.Error.
 const (
@@ -85,7 +93,53 @@ func (l *Local) Handler() http.Handler { return http.HandlerFunc(l.serve) }
 
 func forbid(w http.ResponseWriter) { http.Error(w, "forbidden", http.StatusForbidden) }
 
+// fromThisPC reports whether r is addressed to this bridge by a loopback name (127.0.0.1, [::1]
+// or localhost, with the port it arrived on) and does not come from the app's HTML renderer. A
+// page that reached the bridge through another name (DNS rebinding, localtest.me) is refused.
+func fromThisPC(r *http.Request) bool {
+	if strings.Contains(r.Header.Get("User-Agent"), RendererUserAgentToken) {
+		return false
+	}
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil { // no port: the scheme's default
+		host, port = r.Host, "80"
+		if r.TLS != nil {
+			port = "443"
+		}
+	}
+	switch strings.ToLower(host) {
+	case "127.0.0.1", "::1", "localhost":
+	default:
+		return false
+	}
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok {
+		return false
+	}
+	_, localPort, err := net.SplitHostPort(local.String())
+	if err != nil {
+		return false
+	}
+	p, err := strconv.Atoi(port)
+	return err == nil && strconv.Itoa(p) == localPort
+}
+
+// rendererOrigin reports whether origin is a page of the app's HTML renderer (served from a
+// .invalid host, such as https://trayspool-page.invalid), which may never use the bridge.
+func rendererOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	h := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return h == "invalid" || strings.HasSuffix(h, ".invalid")
+}
+
 func (l *Local) serve(w http.ResponseWriter, r *http.Request) {
+	if !fromThisPC(r) {
+		forbid(w)
+		return
+	}
 	if !websocket.IsWebSocketUpgrade(r) { // never prompt the user for a request that cannot connect
 		http.Error(w, "websocket upgrade required", http.StatusBadRequest)
 		return
@@ -101,6 +155,10 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := site.Origin
+	if rendererOrigin(origin) { // never asked about, whatever is stored
+		forbid(w)
+		return
+	}
 	switch site.Decision {
 	case store.Allowed:
 	case store.Blocked:

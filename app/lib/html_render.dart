@@ -19,6 +19,8 @@ const htmlRenderTimeoutMs = 30000;
 /// The reply when this system has no HTML renderer.
 const htmlNotAvailable = 'html printing is not available on this system';
 
+const _notRendered = 'the page could not be rendered';
+
 /// Where to get the WebView2 Runtime when it is missing.
 const webView2DownloadUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703';
 
@@ -132,9 +134,11 @@ class HtmlRenderer {
 
   Future<void> _render(RenderEvent e) async {
     _rendering.add(e.id);
-    Map<String, dynamic> reply;
+    Map<String, dynamic>? reply;
     try {
-      final args = {
+      final ports = await _blockedPorts();
+      if (_cancelled.contains(e.id)) return; // cancelled before it started
+      await _channel.invokeMethod<void>('render', {
         'id': e.id,
         'origin': withoutUserInfo(e.origin),
         'html': e.html.isEmpty ? '' : withBase(e.html, e.origin),
@@ -143,19 +147,22 @@ class HtmlRenderer {
         'pdfPath': e.pdfPath,
         'timeoutMs': htmlRenderTimeoutMs,
         'userDataDir': userDataDir,
-        'blockedPorts': await _blockedPorts(),
-      };
-      await _channel.invokeMethod<void>('render', args);
+        'blockedPorts': ports,
+      });
       reply = {'ok': true};
     } on MissingPluginException {
       reply = {'error': htmlNotAvailable};
     } on PlatformException catch (x) {
       final m = x.message ?? '';
-      reply = {'error': m.isEmpty ? 'the page could not be rendered' : m};
+      reply = {'error': m.isEmpty ? _notRendered : m};
+    } on Object catch (x) {
+      stderr.writeln('TraySpool: rendering page ${e.id}: $x');
+      reply = {'error': _notRendered};
+    } finally {
+      _rendering.remove(e.id);
+      // A cancelled render's result is never sent.
+      if (!_cancelled.remove(e.id) && reply != null) _core.reply(e.id, reply);
     }
-    _rendering.remove(e.id);
-    if (_cancelled.remove(e.id)) return;
-    _core.reply(e.id, reply);
   }
 
   Future<List<int>> _blockedPorts() async {

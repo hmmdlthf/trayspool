@@ -32,6 +32,8 @@ remembered.
 
 | What the bridge sees | Answer |
 | --- | --- |
+| A `Host` other than `127.0.0.1`, `localhost` or `[::1]` with the port connected to (for example a name that resolves to `127.0.0.1`, such as `localtest.me`) | HTTP `403`, without a prompt |
+| A request from the bridge's own HTML renderer (a page being printed), or an `Origin` on a `.invalid` host | HTTP `403`, without a prompt |
 | Not a WebSocket upgrade request (a plain `GET`) | HTTP `400` |
 | No `Origin` header, or one that cannot be parsed | HTTP `403` |
 | Origin the user blocked | HTTP `403` |
@@ -145,7 +147,11 @@ How an `html` page is drawn (the Windows app draws it with Microsoft Edge WebVie
   origin, unless the markup has its own `<base href>`.
 - Scripts run. Dialogs, new windows and downloads do not.
 - The page cannot load `file:` URLs, URLs with a user name or password, or the bridge's own ports
-  on the computer (17890 and 17891, and any port the bridge listens on). Those requests fail.
+  on the computer (17890 and 17891, and any port the bridge listens on). Those requests fail, and
+  the bridge refuses any connection from a page being printed, so a printed page can never send
+  jobs or open a WebSocket to the bridge.
+- Every page starts with empty cookies, storage and cache; nothing a page stores is kept for the
+  next one.
 - The page has 30 seconds to load and be printed to PDF. After that the job fails with "the page
   took too long to load". A page that fails to load fails the job with "the page could not be
   loaded".

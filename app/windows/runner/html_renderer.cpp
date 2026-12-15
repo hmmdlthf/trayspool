@@ -22,6 +22,9 @@ constexpr char kNoRuntime[] =
     "html printing needs the Microsoft Edge WebView2 Runtime";
 constexpr char kBusy[] = "another page is still being rendered";
 
+// server.RendererUserAgentToken: the bridge refuses requests that carry it.
+constexpr wchar_t kRendererUserAgentToken[] = L"TraySpoolRenderer/1";
+
 constexpr wchar_t kWindowClass[] = L"TRAYSPOOL_HTML_RENDERER";
 constexpr UINT_PTR kTimeoutTimer = 1;
 constexpr int kPageWidthPx = 800;
@@ -131,6 +134,7 @@ HtmlRenderer::~HtmlRenderer() {
     controller_->Close();
   }
   webview_ = nullptr;
+  profile_ = nullptr;
   controller_ = nullptr;
   environment_ = nullptr;
   if (window_ != nullptr) {
@@ -291,6 +295,7 @@ void HtmlRenderer::CreateWebView(const std::wstring& user_data_dir) {
     if (controller_) {
       controller_->Close();
     }
+    profile_ = nullptr;
     environment_ = nullptr;
     controller_ = nullptr;
     wchar_t code[16];
@@ -361,13 +366,34 @@ void HtmlRenderer::ConfigureWebView() {
   controller_->put_Bounds(RECT{0, 0, kPageWidthPx, kPageHeightPx});
 
   ComPtr<ICoreWebView2Settings> settings;
-  if (SUCCEEDED(webview->get_Settings(&settings)) && settings) {
-    settings->put_IsScriptEnabled(TRUE);
-    settings->put_AreDefaultScriptDialogsEnabled(FALSE);
-    settings->put_AreDevToolsEnabled(FALSE);
-    settings->put_AreDefaultContextMenusEnabled(FALSE);
-    settings->put_IsStatusBarEnabled(FALSE);
-    settings->put_IsWebMessageEnabled(FALSE);
+  if (FAILED(webview->get_Settings(&settings)) || !settings) {
+    return;
+  }
+  settings->put_IsScriptEnabled(TRUE);
+  settings->put_AreDefaultScriptDialogsEnabled(FALSE);
+  settings->put_AreDevToolsEnabled(FALSE);
+  settings->put_AreDefaultContextMenusEnabled(FALSE);
+  settings->put_IsStatusBarEnabled(FALSE);
+  settings->put_IsWebMessageEnabled(FALSE);
+  // The bridge refuses every request carrying this token, so a printed page can never use it
+  // (WebSockets never reach the request filter below). Never render without it.
+  ComPtr<ICoreWebView2Settings2> settings2;
+  LPWSTR raw_agent = nullptr;
+  if (FAILED(settings.As(&settings2)) ||
+      FAILED(settings2->get_UserAgent(&raw_agent)) || raw_agent == nullptr) {
+    return;
+  }
+  const std::wstring agent =
+      std::wstring(raw_agent) + L" " + kRendererUserAgentToken;
+  ::CoTaskMemFree(raw_agent);
+  if (FAILED(settings2->put_UserAgent(agent.c_str()))) {
+    return;
+  }
+  // Each job starts with an empty profile: Start() clears it.
+  ComPtr<ICoreWebView2_13> webview13;
+  if (FAILED(webview.As(&webview13)) || FAILED(webview13->get_Profile(&profile_)) ||
+      !profile_) {
+    return;
   }
 
   // The job's markup is served from its folder under pages\ on the virtual host.
@@ -464,6 +490,37 @@ void HtmlRenderer::ConfigureWebView() {
 void HtmlRenderer::Start() {
   job_->navigation_started = false;
   job_->navigation_id = 0;
+  // Nothing an earlier job's page stored (cookies, storage, cache) may reach this one: clear the
+  // whole profile first, and fail the job if that fails.
+  const int64_t id = job_->id;
+  std::weak_ptr<bool> alive = alive_;
+  ComPtr<ICoreWebView2Profile2> profile2;
+  const HRESULT hr =
+      profile_ ? profile_.As(&profile2) : E_NOINTERFACE;
+  const HRESULT cleared =
+      FAILED(hr) ? hr
+                 : profile2->ClearBrowsingDataAll(
+                       Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+                           [this, alive, id](HRESULT result) -> HRESULT {
+                             if (alive.expired() || !IsCurrent(id)) {
+                               return S_OK;
+                             }
+                             if (FAILED(result)) {
+                               Log(L"clearing the WebView2 profile failed");
+                               Finish("clear", kNotRendered);
+                               return S_OK;
+                             }
+                             Navigate();
+                             return S_OK;
+                           })
+                           .Get());
+  if (FAILED(cleared)) {
+    Log(L"clearing the WebView2 profile failed");
+    Finish("clear", kNotRendered);
+  }
+}
+
+void HtmlRenderer::Navigate() {
   if (FAILED(webview_->Navigate(job_->navigate_to.c_str()))) {
     Finish("load", kNotLoaded);
   }

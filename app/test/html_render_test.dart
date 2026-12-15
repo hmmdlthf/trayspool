@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trayspool/core/core.dart';
@@ -283,5 +285,51 @@ void main() {
       _mockChannel((call) async => call.method == 'runtimeMissing');
       expect(await r.runtimeMissing(), true);
     });
+
+    test('a cancel while reading the ports never starts the render', () async {
+      final status = Completer<Object?>();
+      final core = FakeCore(results: {'status': (_) => status.future});
+      final calls = _mockChannel((_) async => null);
+      final r = HtmlRenderer(core: core, userDataDir: 'w');
+      addTearDown(r.dispose);
+
+      core.emit(_render(id: 11));
+      await Future<void>.delayed(Duration.zero);
+      core.emit(const CancelEvent(11));
+      await Future<void>.delayed(Duration.zero);
+      status.complete({'addrs': <String>[]});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect([for (final c in calls) c.method], ['cancel']);
+      expect(core.replies, isEmpty);
+    });
+
+    test('any other failure replies a plain sentence', () async {
+      final core = FakeCore();
+      final r = HtmlRenderer(
+        core: core,
+        userDataDir: 'w',
+        channel: _ThrowingChannel(),
+      );
+      addTearDown(r.dispose);
+
+      core.emit(_render(id: 12));
+      await _replies(core, 1);
+      expect(core.replies.single.payload, {
+        'error': 'the page could not be rendered',
+      });
+
+      // Nothing is left marked as rendering: a late cancel sends nothing on.
+      core.emit(const CancelEvent(12));
+      await Future<void>.delayed(Duration.zero);
+    });
   });
+}
+
+class _ThrowingChannel extends MethodChannel {
+  _ThrowingChannel() : super('trayspool/html');
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) =>
+      throw StateError('E_SECRET 0x80004005');
 }
