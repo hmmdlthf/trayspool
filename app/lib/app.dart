@@ -8,6 +8,7 @@ import 'pages/history_page.dart';
 import 'pages/printers_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/sites_page.dart';
+import 'prompts.dart';
 
 /// Starts the core again; returns why it still could not start, or null once it has.
 typedef StartCore = Future<String?> Function();
@@ -18,6 +19,7 @@ class TraySpoolApp extends StatelessWidget {
     required this.core,
     this.startFailure,
     this.startCore,
+    this.promptWindow,
   });
 
   /// The core every page reads from and calls.
@@ -29,12 +31,18 @@ class TraySpoolApp extends StatelessWidget {
   /// Starts the core again after [startFailure]; Settings' "Try again" calls it.
   final StartCore? startCore;
 
+  /// The window the core's prompts bring forward; the app's own window when null.
+  final PromptWindow? promptWindow;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'TraySpool',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.blue)),
+      // Above the navigator, so a prompt is on top of any dialog a page has open.
+      builder: (context, child) =>
+          PromptLayer(core: core, window: promptWindow, child: child!),
       home: HomeShell(
         core: core,
         startFailure: startFailure,
