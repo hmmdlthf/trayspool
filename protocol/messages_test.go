@@ -62,3 +62,48 @@ func TestTargetExactlyOne(t *testing.T) {
 		t.Errorf("name only: %v", err)
 	}
 }
+
+func TestTargetRoles(t *testing.T) {
+	for _, r := range []string{"receipt", "kitchen", "label", "document"} {
+		if err := (Target{Role: r}).Validate(); err != nil {
+			t.Errorf("role %q: %v", r, err)
+		}
+	}
+	for _, r := range []string{"report", "Receipt", "bar"} {
+		if err := (Target{Role: r}).Validate(); err == nil {
+			t.Errorf("role %q accepted", r)
+		}
+	}
+}
+
+func TestOptionsValidate(t *testing.T) {
+	good := []Options{
+		{},
+		{Copies: 100},
+		{Orientation: "portrait"},
+		{Orientation: "landscape"},
+		{PaperMM: [2]int{10, 1000}},
+		{PaperMM: [2]int{210, 0}},
+		{MarginMM: 50},
+	}
+	for _, o := range good {
+		if err := o.Validate(); err != nil {
+			t.Errorf("%+v: %v", o, err)
+		}
+	}
+	bad := []Options{
+		{Copies: 101},
+		{Copies: -1},
+		{Orientation: "sideways"},
+		{PaperMM: [2]int{9, 100}},
+		{PaperMM: [2]int{100, 1001}},
+		{PaperMM: [2]int{-5, 100}},
+		{MarginMM: 50.5},
+		{MarginMM: -1},
+	}
+	for _, o := range bad {
+		if err := o.Validate(); err == nil {
+			t.Errorf("%+v accepted", o)
+		}
+	}
+}

@@ -1,12 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -45,8 +49,10 @@ func (a *fakeApprover) Ask(ctx context.Context, origin string) (store.Decision, 
 }
 
 type rig struct {
+	dir     string
 	store   *store.Store
 	spooler *job.FakeSpooler
+	disp    *job.Dispatcher
 	local   *Local
 	srv     *httptest.Server
 	url     string
@@ -80,7 +86,7 @@ func newRig(t *testing.T, ap Approver) *rig {
 		cancel()
 		<-done
 	})
-	return &rig{store: st, spooler: sp, local: l, srv: srv, url: "ws" + strings.TrimPrefix(srv.URL, "http")}
+	return &rig{dir: dir, store: st, spooler: sp, disp: d, local: l, srv: srv, url: "ws" + strings.TrimPrefix(srv.URL, "http")}
 }
 
 func (r *rig) dial(t *testing.T, origin string) (*websocket.Conn, *http.Response, error) {
@@ -346,12 +352,24 @@ func TestBadRequestsKeepConnectionOpen(t *testing.T) {
 	both := printMsg("job-3", []byte("x"))
 	both.Printer = protocol.Target{Role: "receipt", Name: "Till"}
 	noID := printMsg("", []byte("x"))
+	withOptions := func(o protocol.Options) protocol.Print {
+		m := printMsg("job-o", []byte("x"))
+		m.Options = o
+		return m
+	}
+	badRole := printMsg("job-r", []byte("x"))
+	badRole.Printer = protocol.Target{Role: "report"}
 	for _, msg := range []any{
 		"not json",
 		map[string]string{"type": "launch.missiles"},
 		map[string]string{"nothing": "here"},
 		both,
 		noID,
+		badRole,
+		withOptions(protocol.Options{Copies: 101}),
+		withOptions(protocol.Options{Orientation: "sideways"}),
+		withOptions(protocol.Options{PaperMM: [2]int{5, 100}}),
+		withOptions(protocol.Options{MarginMM: 51}),
 	} {
 		var err error
 		if s, ok := msg.(string); ok {
@@ -456,5 +474,159 @@ func TestPlainHTTPRequestNotAsked(t *testing.T) {
 	}
 	if got := r.store.Site(site).Decision; got != store.Unknown {
 		t.Fatalf("stored decision = %q, want unknown", got)
+	}
+}
+
+// readError reads messages until an error message, skipping job statuses.
+func readError(t *testing.T, c *websocket.Conn) protocol.Error {
+	t.Helper()
+	for {
+		var e protocol.Error
+		readJSON(t, c, &e)
+		if e.Type == protocol.TypeError {
+			return e
+		}
+	}
+}
+
+func TestQueueErrorHidesDetails(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+	if err := os.RemoveAll(filepath.Join(r.dir, "queue")); err != nil { // the job file cannot be written
+		t.Fatal(err)
+	}
+	if err := c.WriteJSON(printMsg("job-q", []byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	e := readError(t, c)
+	if e.Code != CodeQueueError || e.Message != "could not queue the job" {
+		t.Fatalf("error = %+v, want queue_error could not queue the job", e)
+	}
+	if !strings.Contains(buf.String(), r.dir) {
+		t.Errorf("log = %q, want the detail", buf.String())
+	}
+}
+
+func TestQueueFullReported(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) }) // runs before the rig's cleanup
+	r.disp.Pick = func(context.Context, string, []protocol.PrinterInfo) (string, error) {
+		<-release // the first job waits here, so the others stay queued
+		return "", errors.New("released")
+	}
+	c := r.connect(t, site)
+	for i := range queue.MaxPendingPerOrigin {
+		m := printMsg(fmt.Sprint("k", i), []byte("x"))
+		m.Printer = protocol.Target{Role: "kitchen"} // not mapped: asks
+		if err := c.WriteJSON(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := printMsg("one-more", []byte("x"))
+	if err := c.WriteJSON(m); err != nil {
+		t.Fatal(err)
+	}
+	if e := readError(t, c); e.Code != CodeQueueError || e.Message != "queue full" {
+		t.Fatalf("error = %+v, want queue_error queue full", e)
+	}
+}
+
+func expectClosed1008(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, _, err := c.ReadMessage()
+		if err == nil {
+			continue
+		}
+		var ce *websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != websocket.ClosePolicyViolation {
+			t.Fatalf("read error = %v, want close 1008", err)
+		}
+		return
+	}
+}
+
+func TestRevokeClosesTheSitesConnections(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	const other = "https://other.example"
+	if err := r.store.SetSite(other, store.Allowed); err != nil {
+		t.Fatal(err)
+	}
+	a := r.connect(t, site)
+	b := r.connect(t, site)
+	o := r.connect(t, other)
+	r.local.Revoke("HTTPS://Shop.Example:443") // normalised like the store
+	expectClosed1008(t, a)
+	expectClosed1008(t, b)
+	// The other site is untouched.
+	if err := o.WriteJSON(protocol.PrintersList{Type: protocol.TypePrintersList}); err != nil {
+		t.Fatal(err)
+	}
+	var p protocol.Printers
+	readJSON(t, o, &p)
+	if p.Type != protocol.TypePrinters {
+		t.Fatalf("other site got %+v", p)
+	}
+}
+
+func TestOnePromptAtATime(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed, block: true, release: make(chan struct{})}
+	r := newRig(t, ap)
+	first := make(chan error, 1)
+	go func() {
+		c, _, err := websocket.DefaultDialer.Dial(r.url, http.Header{"Origin": {site}})
+		if c != nil {
+			c.Close()
+		}
+		first <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for ap.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	// Another unknown site is refused at once while the first prompt is open.
+	start := time.Now()
+	expectRefused(t, r, "https://other.example")
+	if el := time.Since(start); el > time.Second {
+		t.Errorf("refusal took %v, want immediate", el)
+	}
+	if n := ap.calls.Load(); n != 1 {
+		t.Fatalf("approver called %d times, want 1", n)
+	}
+	close(ap.release)
+	if err := <-first; err != nil {
+		t.Fatalf("first site: %v", err)
+	}
+}
+
+func TestCooldownAfterUnansweredPrompt(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed, block: true, release: make(chan struct{})}
+	r := newRig(t, ap)
+	r.local.AskTimeout = 50 * time.Millisecond
+	r.local.AskCooldown = 300 * time.Millisecond
+	expectRefused(t, r, site) // times out
+	expectRefused(t, r, site) // cooling down: no prompt
+	if n := ap.calls.Load(); n != 1 {
+		t.Fatalf("approver called %d times, want 1", n)
+	}
+	time.Sleep(350 * time.Millisecond)
+	close(ap.release) // the next prompt is answered
+	r.connect(t, site)
+	if n := ap.calls.Load(); n != 2 {
+		t.Fatalf("approver called %d times, want 2", n)
+	}
+}
+
+func TestAskCooldownDefault(t *testing.T) {
+	if DefaultAskCooldown != 30*time.Second {
+		t.Errorf("DefaultAskCooldown = %v", DefaultAskCooldown)
 	}
 }

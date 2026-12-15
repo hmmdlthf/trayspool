@@ -23,6 +23,9 @@ import (
 const (
 	// DefaultAskTimeout is how long the user has to answer "Allow this site?".
 	DefaultAskTimeout = 60 * time.Second
+	// DefaultAskCooldown is how long a site whose prompt timed out or failed is refused without
+	// a new prompt.
+	DefaultAskCooldown = 30 * time.Second
 
 	maxMessage = 10 << 20 // bytes per incoming message
 	sendBuffer = 64       // outgoing messages queued per connection before it is dropped
@@ -52,10 +55,12 @@ type Local struct {
 	Approver      Approver
 	BridgeVersion string
 	AskTimeout    time.Duration // DefaultAskTimeout when zero
+	AskCooldown   time.Duration // DefaultAskCooldown when zero
 
-	mu    sync.Mutex
-	conns map[string]map[*conn]struct{} // open connections by normalised origin
-	asks  map[string]*pendingAsk        // approval prompts in progress by normalised origin
+	mu       sync.Mutex
+	conns    map[string]map[*conn]struct{} // open connections by normalised origin
+	asks     map[string]*pendingAsk        // approval prompts in progress by normalised origin (at most one)
+	cooldown map[string]time.Time          // origins refused without a prompt until the time given
 }
 
 type conn struct {
@@ -118,6 +123,8 @@ func (l *Local) serve(w http.ResponseWriter, r *http.Request) {
 
 // decide waits for the user's answer about origin. Connections from the same origin share one
 // prompt; a later connection that arrives after the answer was stored reads it from the store.
+// Only one prompt is shown at a time: while another site's prompt is open, the origin is refused
+// without asking. So is an origin whose last prompt timed out or failed, for AskCooldown.
 func (l *Local) decide(ctx context.Context, origin string) (store.Decision, error) {
 	l.mu.Lock()
 	p, ok := l.asks[origin]
@@ -125,6 +132,20 @@ func (l *Local) decide(ctx context.Context, origin string) (store.Decision, erro
 		if d := l.Store.Site(origin).Decision; d == store.Allowed || d == store.Blocked {
 			l.mu.Unlock()
 			return d, nil
+		}
+		now := time.Now()
+		for o, until := range l.cooldown {
+			if !now.Before(until) {
+				delete(l.cooldown, o)
+			}
+		}
+		if _, ok := l.cooldown[origin]; ok {
+			l.mu.Unlock()
+			return store.Unknown, fmt.Errorf("server: %s was asked about recently", origin)
+		}
+		if len(l.asks) > 0 {
+			l.mu.Unlock()
+			return store.Unknown, fmt.Errorf("server: another site's prompt is open")
 		}
 		p = &pendingAsk{done: make(chan struct{})}
 		if l.asks == nil {
@@ -144,11 +165,22 @@ func (l *Local) decide(ctx context.Context, origin string) (store.Decision, erro
 }
 
 // ask runs one approval prompt. An Allowed or Blocked answer is stored; a timeout, an error or
-// any other answer stores nothing, so the site can ask again later.
+// any other answer stores nothing, so the site can ask again later (after AskCooldown if the
+// prompt timed out or failed).
 func (l *Local) ask(origin string, p *pendingAsk) {
 	defer func() {
 		l.mu.Lock()
 		delete(l.asks, origin)
+		if p.err != nil {
+			cool := l.AskCooldown
+			if cool <= 0 {
+				cool = DefaultAskCooldown
+			}
+			if l.cooldown == nil {
+				l.cooldown = map[string]time.Time{}
+			}
+			l.cooldown[origin] = time.Now().Add(cool)
+		}
 		l.mu.Unlock()
 		close(p.done)
 	}()
@@ -241,6 +273,29 @@ func (l *Local) run(ws *websocket.Conn, origin string) {
 			time.Now().Add(writeWait))
 	}
 	ws.Close()
+}
+
+// Revoke closes every open connection of origin with close code 1008. Call it after blocking or
+// removing the site in the store, so the site cannot reconnect.
+func (l *Local) Revoke(origin string) {
+	key := l.Store.Site(origin).Origin // the normalised origin connections are kept under
+	if key == "" {
+		return
+	}
+	l.mu.Lock()
+	var cs []*conn
+	for c := range l.conns[key] {
+		cs = append(cs, c)
+		l.dropLocked(c, key)
+	}
+	l.mu.Unlock()
+	for _, c := range cs {
+		// WriteControl may be called alongside the connection's writer; closing ends its read loop.
+		c.ws.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "site is not allowed"),
+			time.Now().Add(writeWait))
+		c.ws.Close()
+	}
 }
 
 // writeLoop is the only writer of c.ws's data messages.
@@ -346,13 +401,21 @@ func (l *Local) handle(c *conn, origin string, b []byte) bool {
 			l.fail(c, origin, CodeBadRequest, err.Error())
 			return true
 		}
+		if err := m.Options.Validate(); err != nil {
+			l.fail(c, origin, CodeBadRequest, err.Error())
+			return true
+		}
 		if err := l.Store.TouchSite(origin); err != nil {
 			log.Printf("server: recording use of %s: %v", origin, err)
 		}
 		// No direct reply on success: the queue notifies every status, a resend's included,
 		// so this connection's statuses arrive in order through Notify.
-		if _, err := l.Queue.Submit(origin, m); err != nil {
-			l.fail(c, origin, CodeQueueError, err.Error())
+		if _, err := l.Queue.Submit(origin, m); errors.Is(err, queue.ErrFull) {
+			l.fail(c, origin, CodeQueueError, "queue full")
+		} else if err != nil {
+			// The detail may name local paths; the site only learns that it failed.
+			log.Printf("server: queueing job %q from %s: %v", m.ID, origin, err)
+			l.fail(c, origin, CodeQueueError, "could not queue the job")
 		}
 	default:
 		l.fail(c, origin, CodeBadRequest, fmt.Sprintf("unknown message type %q", env.Type))
