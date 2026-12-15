@@ -17,11 +17,12 @@ func TestDevmodeFields(t *testing.T) {
 	}{
 		{"nothing set", protocol.Options{}, devmodeSettings{}},
 		{"paper size in tenths of a mm", protocol.Options{PaperMM: [2]int{80, 200}},
-			devmodeSettings{Fields: dmPaperWidth | dmPaperLength, PaperWidth: 800, PaperLength: 2000}},
+			devmodeSettings{Fields: dmPaperSize | dmPaperWidth | dmPaperLength, PaperSize: dmPaperUser,
+				PaperWidth: 800, PaperLength: 2000}},
 		{"paper width only", protocol.Options{PaperMM: [2]int{58, 0}},
-			devmodeSettings{Fields: dmPaperWidth, PaperWidth: 580}},
+			devmodeSettings{Fields: dmPaperSize | dmPaperWidth, PaperSize: dmPaperUser, PaperWidth: 580}},
 		{"paper length only", protocol.Options{PaperMM: [2]int{0, 1000}},
-			devmodeSettings{Fields: dmPaperLength, PaperLength: 10000}},
+			devmodeSettings{Fields: dmPaperSize | dmPaperLength, PaperSize: dmPaperUser, PaperLength: 10000}},
 		{"portrait", protocol.Options{Orientation: "portrait"},
 			devmodeSettings{Fields: dmOrientation, Orientation: dmOrientPortrait}},
 		{"landscape", protocol.Options{Orientation: "landscape"},
@@ -29,8 +30,8 @@ func TestDevmodeFields(t *testing.T) {
 		{"copies are never set", protocol.Options{Copies: 3}, devmodeSettings{}},
 		{"margin is not a DEVMODE field", protocol.Options{MarginMM: 10}, devmodeSettings{}},
 		{"everything", protocol.Options{Copies: 2, PaperMM: [2]int{210, 297}, Orientation: "landscape"},
-			devmodeSettings{Fields: dmPaperWidth | dmPaperLength | dmOrientation,
-				PaperWidth: 2100, PaperLength: 2970, Orientation: dmOrientLandscape}},
+			devmodeSettings{Fields: dmPaperSize | dmPaperWidth | dmPaperLength | dmOrientation,
+				PaperSize: dmPaperUser, PaperWidth: 2100, PaperLength: 2970, Orientation: dmOrientLandscape}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,8 +40,9 @@ func TestDevmodeFields(t *testing.T) {
 			}
 		})
 	}
-	if dmOrientPortrait != 1 || dmOrientLandscape != 2 {
-		t.Errorf("DMORIENT_PORTRAIT, DMORIENT_LANDSCAPE = %d, %d, want 1, 2", dmOrientPortrait, dmOrientLandscape)
+	if dmOrientPortrait != 1 || dmOrientLandscape != 2 || dmPaperUser != 256 || dmPaperSize != 2 {
+		t.Errorf("DMORIENT_PORTRAIT, DMORIENT_LANDSCAPE, DMPAPER_USER, DM_PAPERSIZE = %d, %d, %d, %d, want 1, 2, 256, 2",
+			dmOrientPortrait, dmOrientLandscape, dmPaperUser, dmPaperSize)
 	}
 }
 

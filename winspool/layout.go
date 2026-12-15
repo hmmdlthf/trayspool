@@ -11,14 +11,17 @@ import (
 // 203 dpi thermal printer, so a receipt drawn for a roll prints at the same size on paper.
 const imageDPI = 203
 
-// DEVMODEW dmFields bits and dmOrientation values from wingdi.h.
+// DEVMODEW dmFields bits, and dmOrientation and dmPaperSize values, from wingdi.h.
 const (
 	dmOrientation = 0x00000001 // DM_ORIENTATION
+	dmPaperSize   = 0x00000002 // DM_PAPERSIZE
 	dmPaperLength = 0x00000004 // DM_PAPERLENGTH
 	dmPaperWidth  = 0x00000008 // DM_PAPERWIDTH
 
 	dmOrientPortrait  = 1 // DMORIENT_PORTRAIT
 	dmOrientLandscape = 2 // DMORIENT_LANDSCAPE
+
+	dmPaperUser = 256 // DMPAPER_USER: the size is in dmPaperWidth and dmPaperLength
 )
 
 // Rect is a rectangle in device pixels.
@@ -35,11 +38,13 @@ type Slice struct {
 
 // devmodeSettings are the DEVMODEW fields TraySpool sets, and the dmFields bits that mark them.
 type devmodeSettings struct {
-	Fields                               uint32
-	Orientation, PaperLength, PaperWidth int16
+	Fields                                          uint32
+	Orientation, PaperSize, PaperLength, PaperWidth int16
 }
 
-// devmodeFields turns a job's options into DEVMODEW fields. Paper sides are in tenths of a mm.
+// devmodeFields turns a job's options into DEVMODEW fields. Paper sides are in tenths of a mm;
+// when either is given, the paper size is DMPAPER_USER, since many drivers otherwise keep their
+// default size and ignore the sides.
 // Copies are never set: TraySpool repeats the pages itself, since drivers differ on dmCopies.
 func devmodeFields(o protocol.Options) devmodeSettings {
 	var d devmodeSettings
@@ -50,6 +55,10 @@ func devmodeFields(o protocol.Options) devmodeSettings {
 	if h := o.PaperMM[1]; h > 0 {
 		d.Fields |= dmPaperLength
 		d.PaperLength = int16(h * 10)
+	}
+	if d.Fields != 0 {
+		d.Fields |= dmPaperSize
+		d.PaperSize = dmPaperUser
 	}
 	switch o.Orientation {
 	case "portrait":

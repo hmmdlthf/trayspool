@@ -177,6 +177,9 @@ func (dc *printDC) devmode(name *uint16, set devmodeSettings) ([]uint64, error) 
 	if set.Fields&dmOrientation != 0 {
 		head.Orientation = set.Orientation
 	}
+	if set.Fields&dmPaperSize != 0 {
+		head.PaperSize = set.PaperSize
+	}
 	if set.Fields&dmPaperWidth != 0 {
 		head.PaperWidth = set.PaperWidth
 	}

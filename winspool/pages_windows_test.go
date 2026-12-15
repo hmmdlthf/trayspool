@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/hmmdlthf/trayspool/protocol"
 )
@@ -77,8 +78,8 @@ func TestWindowsBadPDF(t *testing.T) {
 }
 
 func TestWindowsPDFiumMissing(t *testing.T) {
-	pdfiumMu.Lock()
-	defer pdfiumMu.Unlock()
+	lockPDFium()
+	defer unlockPDFium()
 	_, err := openPDFium(`C:\trayspool-no-such-folder\pdfium.dll`)
 	want := "PDF printing is not available: pdfium.dll is missing"
 	if err == nil || err.Error() != want {
@@ -102,5 +103,40 @@ func TestWindowsPDFiumPath(t *testing.T) {
 	}
 	if p, err := pdfiumPath(); err != nil || p != filepath.Join(filepath.Dir(exe), "pdfium.dll") {
 		t.Errorf("unset: pdfiumPath() = %q, %v, want pdfium.dll next to %s", p, err, exe)
+	}
+}
+
+func TestWindowsPDFiumLockCancel(t *testing.T) {
+	lockPDFium()
+	defer unlockPDFium()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	ran := false
+	err := withPDFium(ctx, func() error { ran = true; return nil })
+	if err != context.DeadlineExceeded || ran {
+		t.Fatalf("withPDFium while locked = %v (ran %v), want %v without running", err, ran, context.DeadlineExceeded)
+	}
+	// A job cancelled before it asks does not run, even when the lock is free.
+	unlockPDFium()
+	defer lockPDFium() // for the deferred unlock above
+	err = withPDFium(ctx, func() error { ran = true; return nil })
+	if err == nil || ran {
+		t.Fatalf("withPDFium after cancel = %v (ran %v), want an error without running", err, ran)
+	}
+}
+
+// TestWindowsCustomPaper logs the printable width the driver reports for 80 x 200 mm paper. Many
+// drivers clamp or ignore custom sizes, so only a failure to make the DC fails the test.
+func TestWindowsCustomPaper(t *testing.T) {
+	printerTests(t)
+	for _, o := range []protocol.Options{{}, {PaperMM: [2]int{80, 200}}} {
+		dc, err := openPrintDC(testRawPrinter, o)
+		if err != nil {
+			t.Fatalf("openPrintDC(%+v): %v", o.PaperMM, err)
+		}
+		t.Logf("paperMM %v: printable %d x %d px at %d x %d dpi = %.1f x %.1f mm", o.PaperMM,
+			dc.area.W, dc.area.H, dc.dpiX, dc.dpiY,
+			float64(dc.area.W)*25.4/float64(dc.dpiX), float64(dc.area.H)*25.4/float64(dc.dpiY))
+		dc.close()
 	}
 }

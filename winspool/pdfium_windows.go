@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -29,11 +28,33 @@ var (
 	errBadPDF   = errors.New("the PDF could not be read")
 )
 
-// pdfiumMu guards every PDFium call (PDFium is not thread-safe) and pdfiumLib.
+// pdfiumSem is a one-slot lock that guards every PDFium call (PDFium is not thread-safe) and
+// pdfiumLib. It is a channel so a job can stop waiting for it when its context ends.
 var (
-	pdfiumMu  sync.Mutex
+	pdfiumSem = make(chan struct{}, 1)
 	pdfiumLib *pdfium
 )
+
+// lockPDFium takes the PDFium lock, waiting as long as it takes.
+func lockPDFium() { pdfiumSem <- struct{}{} }
+
+// unlockPDFium releases the PDFium lock.
+func unlockPDFium() { <-pdfiumSem }
+
+// withPDFium runs f holding the PDFium lock. It gives up with ctx's error if ctx ends first,
+// and does not run f if ctx has ended by the time the lock is taken.
+func withPDFium(ctx context.Context, f func() error) error {
+	select {
+	case pdfiumSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer unlockPDFium()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return f()
+}
 
 // pdfium is a loaded pdfium.dll on which FPDF_InitLibrary has run.
 type pdfium struct {
@@ -65,7 +86,7 @@ func pdfiumPath() (string, error) {
 }
 
 // loadPDFium returns the loaded PDFium, loading it on first use. A failed load is tried again on
-// the next job, so a pdfium.dll put in place later is picked up. pdfiumMu must be held.
+// the next job, so a pdfium.dll put in place later is picked up. The PDFium lock must be held.
 func loadPDFium() (*pdfium, error) {
 	if pdfiumLib != nil {
 		return pdfiumLib, nil
@@ -82,8 +103,8 @@ func loadPDFium() (*pdfium, error) {
 	return lib, nil
 }
 
-// openPDFium loads the pdfium.dll at path, finds its calls and runs FPDF_InitLibrary. pdfiumMu
-// must be held.
+// openPDFium loads the pdfium.dll at path, finds its calls and runs FPDF_InitLibrary. The PDFium
+// lock must be held.
 func openPDFium(path string) (*pdfium, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, errNoPDFium
@@ -168,27 +189,34 @@ func (d *pdfDoc) render(hdc windows.Handle, i int, r Rect) error {
 
 // PrintPDF prints a PDF through the printer's driver, each page fitted into the printable area
 // with its own margins kept. With no orientation given, the paper follows the first page.
-// o.Copies repeats the pages and o.PaperMM sets the paper; o.MarginMM is ignored.
+// o.Copies repeats the pages and o.PaperMM sets the paper; o.MarginMM is ignored. Only the PDFium
+// calls hold the PDFium lock, so a printer that stalls doesn't hold up PDF jobs for others.
 func (s *Spooler) PrintPDF(ctx context.Context, printerName, doc string, pdf []byte, o protocol.Options) error {
-	if err := ctx.Err(); err != nil {
+	var d *pdfDoc
+	var pages int
+	var w0, h0 float64
+	err := withPDFium(ctx, func() error {
+		lib, err := loadPDFium()
+		if err != nil {
+			return err
+		}
+		if d, err = lib.open(pdf); err != nil {
+			return err
+		}
+		if pages = d.pageCount(); pages <= 0 {
+			return errBadPDF
+		}
+		w0, h0, err = d.pageSize(0)
 		return err
+	})
+	if d != nil {
+		// Closing always waits for the lock, even after a cancel: PDFium must let go of pdf.
+		defer func() {
+			lockPDFium()
+			defer unlockPDFium()
+			d.close()
+		}()
 	}
-	pdfiumMu.Lock()
-	defer pdfiumMu.Unlock()
-	lib, err := loadPDFium()
-	if err != nil {
-		return err
-	}
-	d, err := lib.open(pdf)
-	if err != nil {
-		return err
-	}
-	defer d.close()
-	pages := d.pageCount()
-	if pages <= 0 {
-		return errBadPDF
-	}
-	w0, h0, err := d.pageSize(0)
 	if err != nil {
 		return err
 	}
@@ -206,12 +234,16 @@ func (s *Spooler) PrintPDF(ctx context.Context, printerName, doc string, pdf []b
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			w, h, err := d.pageSize(i)
+			err := dc.page(func() error {
+				return withPDFium(ctx, func() error {
+					w, h, err := d.pageSize(i)
+					if err != nil {
+						return err
+					}
+					return d.render(dc.hdc, i, fitPage(w, h, dc.area))
+				})
+			})
 			if err != nil {
-				return err
-			}
-			r := fitPage(w, h, dc.area)
-			if err := dc.page(func() error { return d.render(dc.hdc, i, r) }); err != nil {
 				return err
 			}
 		}
