@@ -40,7 +40,12 @@ func describe(op, printer string, errno uint32, status uint32) error {
 	return fmt.Errorf("printer %q: %s failed (%s)", printer, op, errnoText(errno))
 }
 
-// errnoText is the system's message for a Win32 error code, without the final full stop.
+// errnoText is the system's message for a Win32 error code, without the final full stop. Code 0
+// means the call failed without setting one (many GDI calls), so it is "unknown error" rather than
+// the system's "The operation completed successfully".
 func errnoText(errno uint32) string {
+	if errno == 0 {
+		return "unknown error"
+	}
 	return strings.TrimSuffix(syscall.Errno(errno).Error(), ".")
 }

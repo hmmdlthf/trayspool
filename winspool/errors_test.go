@@ -27,6 +27,7 @@ func TestDescribe(t *testing.T) {
 			`printer "Kitchen" does not accept raw data; turn off "Receipt printer" for it in TraySpool`},
 		{"other status bits ignored", "write", 5, 0x400, `printer "Kitchen": write failed (` + generic + `)`},
 		{"anything else", "write", 5, 0, `printer "Kitchen": write failed (` + generic + `)`},
+		{"no error code", "end page", 0, 0, `printer "Kitchen": end page failed (unknown error)`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

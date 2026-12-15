@@ -6,8 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
+	"log"
 	"runtime"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -90,14 +91,15 @@ type docInfo1 struct {
 // Spooler prints through the Windows print spooler (winspool.drv).
 type Spooler struct{}
 
-// New checks that winspool.drv and the calls it needs are present.
+// New checks that winspool.drv, gdi32.dll and the calls it needs are present. PDFium is loaded
+// later, by the first PDF job.
 func New() (*Spooler, error) {
 	if err := modwinspool.Load(); err != nil {
 		return nil, fmt.Errorf("load winspool.drv: %w", err)
 	}
-	for _, p := range allProcs {
+	for _, p := range slices.Concat(allProcs, pageProcs) {
 		if err := p.Find(); err != nil {
-			return nil, fmt.Errorf("winspool.drv: %w", err)
+			return nil, fmt.Errorf("printing calls: %w", err)
 		}
 	}
 	return &Spooler{}, nil
@@ -108,7 +110,8 @@ type printer struct {
 	name, driver string
 }
 
-// Printers lists the local and connected printers and marks the default one.
+// Printers lists the local and connected printers and marks the default one. When the default
+// can't be read, the list still comes back, with none marked.
 func (s *Spooler) Printers() ([]protocol.PrinterInfo, error) {
 	found, err := enumPrinters()
 	if err != nil {
@@ -116,7 +119,8 @@ func (s *Spooler) Printers() ([]protocol.PrinterInfo, error) {
 	}
 	def, err := defaultPrinter()
 	if err != nil {
-		return nil, err
+		log.Printf("winspool: %v; listing printers without a default", err)
+		def = ""
 	}
 	list := make([]protocol.PrinterInfo, 0, len(found))
 	for _, p := range found {
@@ -150,7 +154,7 @@ func (s *Spooler) PrintRaw(ctx context.Context, printerName, doc string, b []byt
 	if err != nil { // a NUL in the name: no installed printer has it
 		return describe("open", printerName, errorInvalidPrinterName, 0)
 	}
-	docName, err := windows.UTF16PtrFromString(strings.ReplaceAll(doc, "\x00", ""))
+	docName, err := windows.UTF16PtrFromString(docTitle(doc))
 	if err != nil {
 		return err
 	}
@@ -215,14 +219,9 @@ func (s *Spooler) PrintRaw(ctx context.Context, printerName, doc string, b []byt
 	return nil
 }
 
-// PrintImage comes in Task 5.
-func (s *Spooler) PrintImage(ctx context.Context, printer, doc string, img image.Image, o protocol.Options) error {
-	return errors.New("not implemented yet")
-}
-
-// PrintPDF comes in Task 5.
-func (s *Spooler) PrintPDF(ctx context.Context, printer, doc string, pdf []byte, o protocol.Options) error {
-	return errors.New("not implemented yet")
+// docTitle is doc without NULs, which a Windows string can't hold.
+func docTitle(doc string) string {
+	return strings.ReplaceAll(doc, "\x00", "")
 }
 
 // enumPrinters calls EnumPrintersW(PRINTER_ENUM_LOCAL|PRINTER_ENUM_CONNECTIONS, level 2).

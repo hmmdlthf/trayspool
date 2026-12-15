@@ -1,0 +1,5 @@
+# The PDFium build TraySpool ships: pdfium-win-x64.tgz from
+# https://github.com/bblanchon/pdfium-binaries (release "PDFium 161.0.8206.0", 2026-12-09).
+# scripts/fetch-pdfium.ps1 reads this file.
+tag=chromium/8206
+sha256=6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489

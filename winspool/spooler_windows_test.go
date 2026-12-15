@@ -15,6 +15,7 @@ const (
 	testUnicodePrinter = "TraySpool Test Ünïcode කඩේ"
 	testDriver         = "Generic / Text Only"
 	testRawFile        = `C:\trayspool-test\raw.prn`
+	testUnicodeFile    = `C:\trayspool-test\unicode.prn`
 )
 
 func printerTests(t *testing.T) *Spooler {
@@ -57,25 +58,46 @@ func TestWindowsPrintRaw(t *testing.T) {
 	s := printerTests(t)
 	want := append([]byte{0x1B, 0x40}, []byte("TraySpool raw test\n")...)
 	want = append(want, 0x1D, 0x56, 0x42, 0x00)
-	if err := os.Remove(testRawFile); err != nil && !os.IsNotExist(err) {
+	for _, tc := range []struct{ printer, file string }{
+		{testRawPrinter, testRawFile},
+		{testUnicodePrinter, testUnicodeFile},
+	} {
+		t.Run(tc.printer, func(t *testing.T) {
+			removePortFile(t, tc.file)
+			if err := s.PrintRaw(context.Background(), tc.printer, "TraySpool raw test", want); err != nil {
+				t.Fatalf("PrintRaw: %v", err)
+			}
+			if got := waitForPortFile(t, tc.file, func(b []byte) bool { return bytes.Equal(b, want) }); !bytes.Equal(got, want) {
+				t.Fatalf("%s = % X, want % X", tc.file, got, want)
+			}
+		})
+	}
+}
+
+// removePortFile deletes a test printer's output from an earlier run.
+func removePortFile(t *testing.T, file string) {
+	t.Helper()
+	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("remove old output: %v", err)
 	}
-	if err := s.PrintRaw(context.Background(), testRawPrinter, "TraySpool raw test", want); err != nil {
-		t.Fatalf("PrintRaw: %v", err)
-	}
-	// The spooler writes the port file after EndDocPrinter returns, so wait for it.
+}
+
+// waitForPortFile returns the port file's contents once done accepts them, or what was last
+// read after 15 s. The spooler writes the file after the job is handed over, so it is polled.
+func waitForPortFile(t *testing.T, file string, done func([]byte) bool) []byte {
+	t.Helper()
 	var got []byte
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(testRawFile); err == nil {
+		if b, err := os.ReadFile(file); err == nil {
 			got = b
-			if bytes.Equal(got, want) {
-				return
+			if done(got) {
+				return got
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatalf("%s = % X, want % X", testRawFile, got, want)
+	return got
 }
 
 func TestWindowsMissingPrinter(t *testing.T) {
@@ -85,4 +107,19 @@ func TestWindowsMissingPrinter(t *testing.T) {
 	if err == nil || err.Error() != want {
 		t.Fatalf("PrintRaw = %v, want %q", err, want)
 	}
+}
+
+// TestWindowsRawToMicrosoftPrintToPDF records what a job sees when raw bytes go to a driver that
+// refuses them. It only logs: the exact error is for the report. It may open a "Save Print Output
+// As" dialog if the driver takes the job; cancel it.
+func TestWindowsRawToMicrosoftPrintToPDF(t *testing.T) {
+	if os.Getenv("TRAYSPOOL_MSPDF_TEST") != "1" {
+		t.Skip("set TRAYSPOOL_MSPDF_TEST=1 to try raw printing to Microsoft Print to PDF")
+	}
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	err = s.PrintRaw(context.Background(), "Microsoft Print to PDF", "TraySpool raw test", []byte{0x1B, 0x40})
+	t.Logf("PrintRaw to Microsoft Print to PDF: %v", err)
 }
