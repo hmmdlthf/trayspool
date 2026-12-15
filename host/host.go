@@ -88,6 +88,8 @@ type Host struct {
 	cancel   context.CancelFunc
 	runDone  chan struct{} // closed when the running bridge's Run returns
 	startErr string
+	// settings answers settings calls when no bridge could be built at all.
+	settings *store.Store
 }
 
 // New checks c and starts the event channel. It does not start the bridge: call Start.
@@ -158,7 +160,15 @@ func (h *Host) start() error {
 		}
 	}
 	secure := cfg.CertFile != ""
+	warning := "" // shown as startError even when the start succeeds
 	b, err := trayspool.New(cfg)
+	if err != nil && secure {
+		// A bad certificate must not take the whole app down: run ws:// only.
+		log.Printf("host: certificate in %s: %v; starting without wss", h.c.TLSDir, err)
+		cfg.CertFile, cfg.KeyFile, secure = "", "", false
+		warning = certWarning
+		b, err = trayspool.New(cfg)
+	}
 	if err != nil {
 		return h.failStart(nil, err)
 	}
@@ -198,7 +208,7 @@ func (h *Host) start() error {
 	}
 
 	h.mu.Lock()
-	h.bridge, h.secure, h.cancel, h.runDone, h.startErr = b, secure, cancel, done, ""
+	h.bridge, h.secure, h.cancel, h.runDone, h.startErr = b, secure, cancel, done, warning
 	h.mu.Unlock()
 	return nil
 }
@@ -215,6 +225,10 @@ func (h *Host) failStart(b *trayspool.Bridge, err error) error {
 	h.mu.Unlock()
 	return se
 }
+
+// certWarning is the startError when the certificate can't be loaded and only ws:// runs.
+const certWarning = "TraySpool could not load its certificate, so secure connections (wss) are off. " +
+	"Run the TraySpool setup again to fix this."
 
 // StartError is why Start failed. Text is the plain sentence shown in Settings.
 type StartError struct {
@@ -280,12 +294,22 @@ func (h *Host) current() (*trayspool.Bridge, error) {
 	return h.bridge, nil
 }
 
+// store returns the settings: the bridge's store, or, when no bridge could be built, the
+// settings file opened on its own so sites, roles and receipts can still be managed.
 func (h *Host) store() (*store.Store, error) {
-	b, err := h.current()
-	if err != nil {
-		return nil, err
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.bridge != nil {
+		return h.bridge.Store(), nil
 	}
-	return b.Store(), nil
+	if h.settings == nil {
+		st, err := store.Open(filepath.Join(h.c.DataDir, "settings.json"))
+		if err != nil {
+			return nil, err
+		}
+		h.settings = st
+	}
+	return h.settings, nil
 }
 
 func exists(path string) bool {

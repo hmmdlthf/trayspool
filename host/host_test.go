@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -267,4 +268,56 @@ func TestStopIsPrompt(t *testing.T) {
 		t.Fatalf("Stop took %v", d)
 	}
 	h.Stop() // a second Stop is harmless
+}
+
+func TestBadCertificateRunsPlainOnly(t *testing.T) {
+	h, _, _ := newHost(t, func(c *Config) {
+		for _, f := range []string{"cert.pem", "key.pem"} {
+			if err := os.WriteFile(filepath.Join(c.TLSDir, f), []byte("garbage"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if err := h.Start(); err != nil {
+		t.Fatalf("Start with a bad certificate: %v", err)
+	}
+	s := hostStatus(t, h)
+	if s.Secure || len(s.Addrs) != 1 || s.StartError != certWarning {
+		t.Fatalf("status = %+v", s)
+	}
+	connectAllowed(t, h) // ws:// works and sites can be managed
+	if !strings.Contains(string(call(t, h, "sites", nil)), shopOrigin) {
+		t.Fatal("the site is not listed")
+	}
+	call(t, h, "printers", nil)
+}
+
+func TestSettingsCallsWorkWhenTheBridgeCannotBeBuilt(t *testing.T) {
+	h, _, _ := newHost(t, func(c *Config) {
+		// The queue folder is a file, so the bridge can't be built.
+		if err := os.WriteFile(filepath.Join(c.DataDir, "jobs"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := h.Start(); err == nil {
+		t.Fatal("Start succeeded")
+	}
+	if s := hostStatus(t, h); s.StartError == "" || len(s.Addrs) != 0 {
+		t.Fatalf("status = %+v", s)
+	}
+	call(t, h, "setSite", map[string]any{"origin": shopOrigin, "decision": "allowed"})
+	if !strings.Contains(string(call(t, h, "sites", nil)), shopOrigin) {
+		t.Fatal("the site is not listed")
+	}
+	call(t, h, "setRole", map[string]any{"role": "kitchen", "printer": "Kitchen"})
+	if !strings.Contains(string(call(t, h, "roles", nil)), `"kitchen":"Kitchen"`) {
+		t.Fatal("the role was not set")
+	}
+	call(t, h, "setReceipt", map[string]any{"name": "Kitchen", "rollMM": 80})
+	call(t, h, "removeSite", map[string]any{"origin": shopOrigin})
+	call(t, h, "history", nil)
+	call(t, h, "clearHistory", nil)
+	if _, e := callRaw(t, h, "printers", nil); e == "" {
+		t.Fatal("printers worked without a bridge")
+	}
 }
