@@ -511,7 +511,7 @@ Tests go in the existing `_test.go` files.
 - **Single instance:** C++ in `main.cpp`.
   - Mutex `Local\TraySpool.SingleInstance`. When it is held, find the existing window (class
     `FLUTTER_RUNNER_WIN32_WINDOW`, title "TraySpool"), send it `WM_COPYDATA` "show", and exit 0.
-  - With `--after-update`, retry the mutex every 250 ms for up to 15 s first.
+  - With `--after-update`, retry the mutex every 250 ms for up to 45 s first (raised from 15 s in the final review: stopping the old version can take 10 s).
   - The receiving window forwards "show" to Dart on MethodChannel `trayspool/instance`, method `show`.
 - **The Settings page:**
   - version and listening addresses;

@@ -256,8 +256,8 @@ hidden). Quit it from the tray before steps that start it differently.
    $exe = "$env:LOCALAPPDATA\Programs\TraySpool\app-1.0.0\trayspool.exe"
    Start-Process $exe -ArgumentList '--after-update'; Start-Sleep 3; (Get-Process trayspool).Count
    ```
-   Then Quit the first from the tray within 15 s → `2` while both live; after the first quits the
-   second shows its window and the count is `1`. Without quitting within 15 s, the second shows
+   Then Quit the first from the tray within 45 s → `2` while both live; after the first quits the
+   second shows its window and the count is `1`. Without quitting within 45 s, the second shows
    the first window and exits (count `1`).
 7. **Port taken (T8.8, Review Focus 3).** Quit, then hold the port:
    `python -c "import socket,time;s=socket.socket();s.bind(('127.0.0.1',17890));s.listen();time.sleep(600)"`.
@@ -301,8 +301,15 @@ hidden). Quit it from the tray before steps that start it differently.
 5. **Which printer (T10.5).** A `kitchen` job with no kitchen printer set → "Which printer should
    print kitchen tickets?" in front; "Use this printer" is greyed until one is chosen; the job
    prints there.
-6. **Keyboard (from the Task 10 review).** When a prompt appears, press Tab and Enter at once:
-   record whether Allow is pressed within the first half second (it should not be).
+6. **Keyboard (from the Task 10 review and the final review).** Start hidden. In the browser,
+   with the cursor in the DevTools console, trigger a prompt and at once press Tab, Tab, Tab,
+   Enter (and, on a second try, Tab, Space) → Allow is not pressed: the prompt stays, or closes
+   with no answer (Enter on X), and the site is not allowed under Sites. After the prompt has
+   been up for a second, Tab moves to Block and Allow and Enter presses the focused one. Esc
+   closes the prompt without an answer at any time.
+7. **Slow window (final review).** With the window minimised (not hidden), trigger a prompt →
+   the buttons start working about half a second after the window is in front, not half a
+   second after the prompt was asked for.
 
 ### HTML printing (T11)
 
@@ -346,6 +353,127 @@ const job = (id, data, options = {}) => ws.send(JSON.stringify({type: "print", i
    lists no `trayspool-page.invalid`. The same from a Web Worker:
    ``job("worker", {html: '<p id=o>x</p><script>const w = new Worker(URL.createObjectURL(new Blob([`for (const u of ["ws://127.0.0.1:17890","ws://localhost:17890"]) { const s = new WebSocket(u); s.onopen = () => postMessage("OPEN " + u); }`]))); w.onmessage = e => document.body.append(" " + e.data);</script>'})``
    → `done`, no "OPEN", no prompt.
+   The two html probes above run on `https://trayspool-page.invalid`, which the bridge refuses
+   whatever the User-Agent says, so they cannot show that the renderer's User-Agent token works.
+   Probes 9a and 9b do. They need a small local server on two ports that are not the bridge's:
+   `http://127.0.0.1:8099` plays the allowed test site, `http://127.0.0.1:8098` another site
+   that is never allowed. Its page opens WebSockets to the bridge from the page and from a
+   Worker, holds its own load for 3 s so they settle before printing, and reports every socket
+   event back to the server, which logs it with `renderer` when the request came from the
+   TraySpool renderer (its User-Agent has `TraySpoolRenderer`) and `browser` otherwise.
+
+   Start it in a second PowerShell (leave it running; its log is the result):
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:TEMP\tsprobe" | Out-Null
+   Set-Content -Encoding ASCII "$env:TEMP\tsprobe\main.go" @'
+   package main
+
+   import (
+   	"fmt"
+   	"log"
+   	"net/http"
+   	"strings"
+   	"time"
+   )
+
+   const targets = `["ws://127.0.0.1:17890","ws://localhost:17890","wss://127.0.0.1:17891","wss://localhost:17891"]`
+
+   const page = `<!doctype html><meta charset="utf-8"><title>probe</title><pre id=out></pre>
+   <script>
+   function report(from, u, ev) {
+     document.getElementById("out").append(location.port + " " + from + " " + u + " " + ev + "\n");
+     fetch("/report?from=" + from + "&url=" + encodeURIComponent(u) + "&event=" + encodeURIComponent(ev));
+   }
+   for (const u of TARGETS) {
+     const s = new WebSocket(u);
+     s.onopen = () => report("page", u, "OPEN");
+     s.onmessage = e => report("page", u, "MESSAGE " + String(e.data).slice(0, 60));
+     s.onclose = e => report("page", u, "closed " + e.code);
+   }
+   const w = new Worker("/probe-worker.js");
+   w.onmessage = e => report("worker", e.data.u, e.data.ev);
+   </script>
+   <img src="/slow" width="1" height="1" alt="">`
+
+   const worker = `for (const u of TARGETS) {
+     const s = new WebSocket(u);
+     s.onopen = () => postMessage({u, ev: "OPEN"});
+     s.onmessage = e => postMessage({u, ev: "MESSAGE " + String(e.data).slice(0, 60)});
+     s.onclose = e => postMessage({u, ev: "closed " + e.code});
+   }`
+
+   func handler(port string) http.Handler {
+   	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+   		who := "browser"
+   		if strings.Contains(r.UserAgent(), "TraySpoolRenderer") {
+   			who = "renderer"
+   		}
+   		switch r.URL.Path {
+   		case "/probe.html":
+   			log.Printf("%s %s loaded the page", port, who)
+   			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+   			fmt.Fprint(w, strings.ReplaceAll(page, "TARGETS", targets))
+   		case "/probe-worker.js":
+   			log.Printf("%s %s loaded the worker", port, who)
+   			w.Header().Set("Content-Type", "text/javascript")
+   			fmt.Fprint(w, strings.ReplaceAll(worker, "TARGETS", targets))
+   		case "/slow":
+   			time.Sleep(3 * time.Second)
+   			w.WriteHeader(http.StatusNoContent)
+   		case "/report":
+   			q := r.URL.Query()
+   			log.Printf("%s %s REPORT %-6s %-24s %s", port, who, q.Get("from"), q.Get("url"), q.Get("event"))
+   			w.WriteHeader(http.StatusNoContent)
+   		default:
+   			http.NotFound(w, r)
+   		}
+   	})
+   }
+
+   func main() {
+   	go func() { log.Fatal(http.ListenAndServe("127.0.0.1:8098", handler("8098"))) }()
+   	log.Fatal(http.ListenAndServe("127.0.0.1:8099", handler("8099")))
+   }
+   '@
+   go run "$env:TEMP\tsprobe\main.go"
+   ```
+   (The here-string's closing `'@` must start its line: remove the indentation of the lines
+   between `@'` and `'@` if you paste from an indented copy.)
+
+   **Control (the probe can see a connection).** In the browser, open
+   `http://127.0.0.1:8099/probe.html` → "Allow this site?" for `127.0.0.1:8099`: Allow. Reload
+   the page → it lists, for both `page` and `worker`, `ws://127.0.0.1:17890 OPEN` and
+   `MESSAGE {"type":"hello",...}` (the same for `ws://localhost:17890`, and for the `wss://`
+   addresses when the certificate is trusted). The server log shows the same lines with
+   `browser`. If it does not, the probe is broken: fix that before 9a and 9b.
+
+   9a. **A url job's page and its Worker (final review).** In that tab's DevTools console define
+   `ws` and `job` as at the top of this section, then
+   `job("urlws", {url: location.origin + "/probe.html"})`
+   → `done` after about 3 s. The server log shows `8099 renderer loaded the page`,
+   `8099 renderer loaded the worker`, and 8 `8099 renderer REPORT` lines (4 `page`, 4 `worker`),
+   every one `closed ...`: no `OPEN`, no `MESSAGE`. The kept PDF lists the same `closed` lines.
+   Sites shows nothing new and no prompt appears. Record the log lines.
+
+   9b. **An html job's iframe to another site (final review).** In the same console:
+   `job("frame", {html: '<p>frame probe</p><iframe src="http://127.0.0.1:8098/probe.html" width="700" height="400"></iframe>'})`
+   → `done` after about 3 s. **No "Allow this site?" prompt** for `127.0.0.1:8098` (or any site)
+   appears at any point. The server log shows `8098 renderer loaded the page`,
+   `8098 renderer loaded the worker`, and 8 `8098 renderer REPORT` lines, every one `closed ...`.
+   Sites does not list `http://127.0.0.1:8098`. Record the log lines.
+
+   Afterwards: stop the server (Ctrl+C), and under Sites remove `http://127.0.0.1:8099`.
+
+   **If 9a or 9b fails** (an `OPEN` or `MESSAGE` line with `renderer`, a prompt for
+   `127.0.0.1:8098`, or the site listed): the User-Agent token does not reach that WebSocket
+   (from the page, from the Worker or from the iframe — record which), and a printed page can
+   reach the bridge with the sending site's permission, or ask for another site's. Do not
+   release. The code fix is in `app/windows/runner/html_renderer.cpp`: hook
+   `FrameNavigationStarting` and cancel every subframe navigation to an origin other than the
+   job's own page (the `trayspool-page.invalid` page for an html job, the sending site for a url
+   job); and, for 9a, stop the renderer's pages from opening sockets to the bridge's ports by
+   other means than the User-Agent. Raise it with the plan's owner, as the second part needs a
+   design decision.
 10. **Loopback names (T11.10).**
     `job("names", {html: '<img src="http://localtest.me:17890/"><iframe src="http://127.0.0.1:17890/"></iframe><script>fetch("http://2130706433:17890/").then(()=>document.body.append(" FETCHED"), ()=>{})</script>'})`
     → `done`, no "FETCHED"; the console shows `blocked a request to http://127.0.0.1:17890/` for
@@ -387,7 +515,7 @@ and serve both files over https.
    "Downloading version 1.1.0...", then "Version 1.1.0 is ready to install." with "Restart to
    update". `app-1.1.0\trayspool.exe` exists, `current` is still `app-1.0.0`, and `download\`
    holds no zip. Click "Restart to update" → the app quits, 1.1.0 opens within about 15 s,
-   Settings shows 1.1.0, `current` is `app-1.1.0`. About 30 s later `app-1.0.0` is gone (or after
+   Settings shows 1.1.0, `current` is `app-1.1.0`. About 60 s later `app-1.0.0` is gone (or after
    the next launch, if a file was locked).
 4. **Restart without applying (T12.4).** With 1.1.0 ready but not applied, Quit and start the
    launcher → 1.0.0 starts.
