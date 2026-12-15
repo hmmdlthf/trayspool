@@ -107,6 +107,12 @@ func New(c Config) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A render cut short by a crash or a forced quit leaves its PDF behind; none is in use yet.
+	if os.Getenv("TRAYSPOOL_KEEP_RENDER") != "1" {
+		if err := os.RemoveAll(filepath.Join(c.DataDir, "render")); err != nil {
+			log.Printf("host: clearing old renders: %v", err)
+		}
+	}
 	h := &Host{
 		c:       c,
 		hist:    hist,

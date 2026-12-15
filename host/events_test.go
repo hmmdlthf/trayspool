@@ -388,3 +388,30 @@ func TestEventsInOrderAndDroppedWhenFull(t *testing.T) {
 		}
 	}
 }
+
+func TestNewSweepsStrayRenders(t *testing.T) {
+	dir := t.TempDir()
+	stray := filepath.Join(dir, "render", "7.pdf")
+	if err := os.MkdirAll(filepath.Dir(stray), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(stray, []byte("%PDF-1.4"), 0o600)
+	newHost(t, func(c *Config) { c.DataDir = dir })
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Fatalf("a PDF left by an earlier run is still there: %v", err)
+	}
+}
+
+func TestNewKeepsRendersWhenAsked(t *testing.T) {
+	t.Setenv("TRAYSPOOL_KEEP_RENDER", "1")
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "render", "7.pdf")
+	if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(kept, []byte("%PDF-1.4"), 0o600)
+	newHost(t, func(c *Config) { c.DataDir = dir })
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a kept PDF was deleted: %v", err)
+	}
+}
