@@ -394,3 +394,67 @@ func TestOversizedMessageClosed(t *testing.T) {
 		t.Fatalf("read error = %v, want close 1009", err)
 	}
 }
+
+func TestSiteBlockedAfterConnectIsClosed(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+	if err := r.store.SetSite(site, store.Blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteJSON(printMsg("job-4", []byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _, err := c.ReadMessage()
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.ClosePolicyViolation {
+		t.Fatalf("read error = %v, want close 1008", err)
+	}
+	time.Sleep(50 * time.Millisecond) // a wrongly queued job would have printed by now
+	if n := len(r.spooler.Calls()); n != 0 {
+		t.Fatalf("spooler called %d times, want 0", n)
+	}
+}
+
+func TestSiteRemovedAfterConnectIsClosed(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+	if err := r.store.RemoveSite(site); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteJSON(protocol.PrintersList{Type: protocol.TypePrintersList}); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _, err := c.ReadMessage()
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.ClosePolicyViolation {
+		t.Fatalf("read error = %v, want close 1008", err)
+	}
+}
+
+func TestPlainHTTPRequestNotAsked(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	req, err := http.NewRequest(http.MethodGet, r.srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", site)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	if n := ap.calls.Load(); n != 0 {
+		t.Fatalf("approver called %d times, want 0", n)
+	}
+	if got := r.store.Site(site).Decision; got != store.Unknown {
+		t.Fatalf("stored decision = %q, want unknown", got)
+	}
+}

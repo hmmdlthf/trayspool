@@ -136,11 +136,14 @@ func status(j *Job) protocol.JobStatus {
 	return protocol.JobStatus{Type: protocol.TypeJobStatus, ID: j.Msg.ID, State: j.State, Error: j.Error}
 }
 
-// Submit queues a job. A known (origin, id) returns that job's current status and is not queued again.
+// Submit queues a job. A known (origin, id) is not queued again: its current status is returned
+// and also notified, so a resend always gets a status through notify, like a new job's queued.
 func (q *Queue) Submit(origin string, m protocol.Print) (protocol.JobStatus, error) {
 	q.mu.Lock()
 	if s, ok := q.lookupLocked(origin, m.ID); ok {
+		q.outbox = append(q.outbox, event{origin, s})
 		q.mu.Unlock()
+		q.drain()
 		return s, nil
 	}
 	j := &Job{Origin: origin, Msg: m, State: protocol.StateQueued, Created: q.now()}

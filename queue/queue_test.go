@@ -438,3 +438,34 @@ func TestCorruptFilesAreSetAsideOnStartup(t *testing.T) {
 	go q.Start(ctx)
 	rec.until(t, "good", protocol.StateDone)
 }
+
+func TestResendNotifiesCurrentStatus(t *testing.T) {
+	rec := newRecorder()
+	q, err := New(t.TempDir(), func(ctx context.Context, j Job) error { return nil }, rec.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Worker not started: a resend of a queued job notifies queued again.
+	q.Submit("o", msg("1"))
+	if s := rec.next(t); s.ID != "1" || s.State != protocol.StateQueued {
+		t.Fatalf("first notify = %+v", s)
+	}
+	q.Submit("o", msg("1"))
+	if s := rec.next(t); s.ID != "1" || s.State != protocol.StateQueued || s.Type != protocol.TypeJobStatus {
+		t.Fatalf("resend while queued notify = %+v, want queued", s)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	rec.until(t, "1", protocol.StateDone)
+
+	// A resend of a finished job notifies its final status.
+	st, err := q.Submit("o", msg("1"))
+	if err != nil || st.State != protocol.StateDone {
+		t.Fatalf("resend after done = %+v, %v", st, err)
+	}
+	if s := rec.next(t); s.ID != "1" || s.State != protocol.StateDone {
+		t.Fatalf("resend after done notify = %+v, want done", s)
+	}
+}

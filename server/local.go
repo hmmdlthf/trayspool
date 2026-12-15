@@ -81,6 +81,10 @@ func (l *Local) Handler() http.Handler { return http.HandlerFunc(l.serve) }
 func forbid(w http.ResponseWriter) { http.Error(w, "forbidden", http.StatusForbidden) }
 
 func (l *Local) serve(w http.ResponseWriter, r *http.Request) {
+	if !websocket.IsWebSocketUpgrade(r) { // never prompt the user for a request that cannot connect
+		http.Error(w, "websocket upgrade required", http.StatusBadRequest)
+		return
+	}
 	raw := r.Header.Get("Origin")
 	if raw == "" {
 		forbid(w)
@@ -207,6 +211,7 @@ func (l *Local) run(ws *websocket.Conn, origin string) {
 	go c.writeLoop(writerDone)
 
 	ws.SetReadLimit(maxMessage)
+	revoked := false
 	for {
 		_, b, err := ws.ReadMessage()
 		if err != nil {
@@ -219,7 +224,10 @@ func (l *Local) run(ws *websocket.Conn, origin string) {
 			}
 			break
 		}
-		l.handle(c, origin, b)
+		if !l.handle(c, origin, b) {
+			revoked = true
+			break
+		}
 	}
 
 	l.mu.Lock()
@@ -227,6 +235,11 @@ func (l *Local) run(ws *websocket.Conn, origin string) {
 	close(c.send)
 	l.mu.Unlock()
 	<-writerDone
+	if revoked {
+		ws.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "site is not allowed"),
+			time.Now().Add(writeWait))
+	}
 	ws.Close()
 }
 
@@ -293,11 +306,17 @@ func (l *Local) Notify(origin string, s protocol.JobStatus) {
 	}
 }
 
-func (l *Local) handle(c *conn, origin string, b []byte) {
+// handle answers one message. It returns false when the site is no longer allowed (blocked or
+// removed since it connected); the caller then closes the connection with 1008.
+func (l *Local) handle(c *conn, origin string, b []byte) bool {
 	env, err := protocol.Decode(b)
 	if err != nil {
 		l.fail(c, origin, CodeBadRequest, "message is not a JSON object with a type: "+err.Error())
-		return
+		return true
+	}
+	if (env.Type == protocol.TypePrintersList || env.Type == protocol.TypePrint) &&
+		l.Store.Site(origin).Decision != store.Allowed {
+		return false
 	}
 	switch env.Type {
 	case protocol.TypePrintersList:
@@ -306,7 +325,7 @@ func (l *Local) handle(c *conn, origin string, b []byte) {
 			got, err := l.Printers()
 			if err != nil {
 				l.fail(c, origin, CodePrintersError, err.Error())
-				return
+				return true
 			}
 			if got != nil {
 				list = got
@@ -317,28 +336,28 @@ func (l *Local) handle(c *conn, origin string, b []byte) {
 		var m protocol.Print
 		if err := json.Unmarshal(env.Raw, &m); err != nil {
 			l.fail(c, origin, CodeBadRequest, "print message is not valid: "+err.Error())
-			return
+			return true
 		}
 		if m.ID == "" {
 			l.fail(c, origin, CodeBadRequest, "print message needs an id")
-			return
+			return true
 		}
 		if err := m.Printer.Validate(); err != nil {
 			l.fail(c, origin, CodeBadRequest, err.Error())
-			return
+			return true
 		}
 		if err := l.Store.TouchSite(origin); err != nil {
 			log.Printf("server: recording use of %s: %v", origin, err)
 		}
-		s, err := l.Queue.Submit(origin, m)
-		if err != nil {
+		// No direct reply on success: the queue notifies every status, a resend's included,
+		// so this connection's statuses arrive in order through Notify.
+		if _, err := l.Queue.Submit(origin, m); err != nil {
 			l.fail(c, origin, CodeQueueError, err.Error())
-			return
 		}
-		l.reply(c, origin, s)
 	default:
 		l.fail(c, origin, CodeBadRequest, fmt.Sprintf("unknown message type %q", env.Type))
 	}
+	return true
 }
 
 func mustJSON(v any) []byte {
