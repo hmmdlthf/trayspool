@@ -3,7 +3,9 @@ package queue
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -467,5 +469,181 @@ func TestResendNotifiesCurrentStatus(t *testing.T) {
 	}
 	if s := rec.next(t); s.ID != "1" || s.State != protocol.StateDone {
 		t.Fatalf("resend after done notify = %+v, want done", s)
+	}
+}
+
+func TestPanicFailsJobAndQueueGoesOn(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	rec := newRecorder()
+	q, err := New(t.TempDir(), func(ctx context.Context, j Job) error {
+		if j.Msg.ID == "A" {
+			panic("boom")
+		}
+		return nil
+	}, rec.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Submit("o", msg("A"))
+	q.Submit("o", msg("B"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	if s := rec.until(t, "A", protocol.StateFailed); s.Error != "internal error" {
+		t.Errorf("error = %q, want internal error", s.Error)
+	}
+	rec.until(t, "B", protocol.StateDone)
+	if !strings.Contains(buf.String(), "boom") {
+		t.Errorf("log = %q, want the panic", buf.String())
+	}
+}
+
+func readJob(t *testing.T, q *Queue, origin, id string) Job {
+	t.Helper()
+	b, err := os.ReadFile(q.jobPath(origin, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j Job
+	if err := json.Unmarshal(b, &j); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// crashWhilePrinting leaves the job file as a bridge that stopped while printing it would.
+func crashWhilePrinting(t *testing.T, dir, id string, attempts int) {
+	t.Helper()
+	q0, err := New(dir, func(context.Context, Job) error { return nil }, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q0.Submit("o", msg(id)); err != nil {
+		t.Fatal(err)
+	}
+	j := readJob(t, q0, "o", id)
+	j.State, j.Attempts = protocol.StatePrinting, attempts
+	if err := writeFileAtomic(q0.jobPath("o", id), j); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJobFileRecordsAttemptBeforeRunning(t *testing.T) {
+	dir := t.TempDir()
+	inRun := make(chan Job, 1)
+	var q *Queue
+	q, err := New(dir, func(ctx context.Context, j Job) error {
+		inRun <- readJob(t, q, j.Origin, j.Msg.ID)
+		return nil
+	}, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Submit("o", msg("1"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	if j := <-inRun; j.State != protocol.StatePrinting || j.Attempts != 1 {
+		t.Errorf("file while running: state %q attempts %d, want printing 1", j.State, j.Attempts)
+	}
+}
+
+func TestStoppedOnceWhilePrintingRunsOnceMore(t *testing.T) {
+	dir := t.TempDir()
+	crashWhilePrinting(t, dir, "1", 1)
+	rec := newRecorder()
+	inRun := make(chan Job, 1)
+	var q *Queue
+	q, err := New(dir, func(ctx context.Context, j Job) error {
+		inRun <- readJob(t, q, j.Origin, j.Msg.ID)
+		return nil
+	}, rec.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	rec.until(t, "1", protocol.StateDone)
+	if j := <-inRun; j.Attempts != 2 {
+		t.Errorf("attempts while running again = %d, want 2", j.Attempts)
+	}
+}
+
+func TestStoppedTwiceWhilePrintingIsFailed(t *testing.T) {
+	dir := t.TempDir()
+	crashWhilePrinting(t, dir, "1", 2)
+	ran := make(chan string, 1)
+	q, err := New(dir, func(ctx context.Context, j Job) error { ran <- j.Msg.ID; return nil }, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(q.jobPath("o", "1")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("job file still there: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go q.Start(ctx)
+	s, err := q.Submit("o", msg("1"))
+	if err != nil || s.State != protocol.StateFailed || s.Error != "bridge stopped while printing" {
+		t.Fatalf("resend = %+v, %v; want failed, bridge stopped while printing", s, err)
+	}
+	cancel()
+	select {
+	case id := <-ran:
+		t.Fatalf("job %q ran again", id)
+	case <-time.After(100 * time.Millisecond):
+	}
+	// The failure is remembered across another restart.
+	q2, err := New(dir, func(context.Context, Job) error { return nil }, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := q2.Submit("o", msg("1")); s.State != protocol.StateFailed {
+		t.Errorf("after another restart: %+v", s)
+	}
+}
+
+func TestQueueFull(t *testing.T) {
+	q, err := New(t.TempDir(), func(context.Context, Job) error { return nil }, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Worker not started: every job stays pending.
+	submit := func(origin string, n int) {
+		t.Helper()
+		for i := range n {
+			if _, err := q.Submit(origin, msg(fmt.Sprint(i))); err != nil {
+				t.Fatalf("%s job %d: %v", origin, i, err)
+			}
+		}
+	}
+	submit("a", MaxPendingPerOrigin)
+	if _, err := q.Submit("a", msg("one more")); !errors.Is(err, ErrFull) {
+		t.Fatalf("job %d of one origin: err = %v, want ErrFull", MaxPendingPerOrigin+1, err)
+	}
+	if s, err := q.Submit("a", msg("0")); err != nil || s.State != protocol.StateQueued {
+		t.Fatalf("resend while full = %+v, %v", s, err)
+	}
+	for i := 1; i < MaxPending/MaxPendingPerOrigin; i++ {
+		submit(fmt.Sprint("o", i), MaxPendingPerOrigin)
+	}
+	if _, err := q.Submit("another", msg("1")); !errors.Is(err, ErrFull) {
+		t.Fatalf("job %d in total: err = %v, want ErrFull", MaxPending+1, err)
+	}
+}
+
+func TestQueueDirectoryIsPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "jobs")
+	if _, err := New(dir, func(context.Context, Job) error { return nil }, func(string, protocol.JobStatus) {}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		t.Errorf("jobs directory mode = %o, want 700", perm)
 	}
 }

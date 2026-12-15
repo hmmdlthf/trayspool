@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hmmdlthf/printbridge/protocol"
 	"github.com/hmmdlthf/printbridge/queue"
@@ -38,6 +39,9 @@ func setup(t *testing.T, names ...string) (*Dispatcher, *FakeSpooler) {
 	}
 	sh, err := render.NewShaper()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSite("https://shop.example", store.Allowed); err != nil {
 		t.Fatal(err)
 	}
 	sp := &FakeSpooler{Names: names}
@@ -292,5 +296,57 @@ func TestImageOverSizeLimitFails(t *testing.T) {
 	}
 	if len(sp.Calls()) != 0 {
 		t.Error("something was printed")
+	}
+}
+
+func TestSiteNoLongerAllowedFails(t *testing.T) {
+	for name, change := range map[string]func(*store.Store) error{
+		"blocked": func(st *store.Store) error { return st.SetSite("https://shop.example", store.Blocked) },
+		"removed": func(st *store.Store) error { return st.RemoveSite("https://shop.example") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, sp := setup(t, "HP")
+			if err := change(d.Store); err != nil {
+				t.Fatal(err)
+			}
+			err := d.Run(context.Background(), job("raw", byName("HP"), b64([]byte("x")), protocol.Options{}))
+			if err == nil || err.Error() != "site is not allowed" {
+				t.Errorf("err = %v, want site is not allowed", err)
+			}
+			if len(sp.Calls()) != 0 {
+				t.Error("something was printed")
+			}
+		})
+	}
+}
+
+func TestPickTimesOut(t *testing.T) {
+	d, sp := setup(t, "HP")
+	d.PickTimeout = 50 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	d.Pick = func(context.Context, string, []protocol.PrinterInfo) (string, error) {
+		<-release // ignores ctx: the dispatcher must not wait for it
+		return "HP", nil
+	}
+	start := time.Now()
+	err := d.Run(context.Background(), job("raw", protocol.Target{Role: "kitchen"}, b64([]byte("x")), protocol.Options{}))
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Errorf("Run took %v", el)
+	}
+	if _, ok := d.Store.RolePrinter("kitchen"); ok {
+		t.Error("something was stored")
+	}
+	if len(sp.Calls()) != 0 {
+		t.Error("something was printed")
+	}
+}
+
+func TestPickTimeoutDefault(t *testing.T) {
+	if DefaultPickTimeout != 60*time.Second {
+		t.Errorf("DefaultPickTimeout = %v", DefaultPickTimeout)
 	}
 }

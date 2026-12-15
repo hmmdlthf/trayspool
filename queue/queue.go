@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,24 @@ const (
 	rememberFor   = 24 * time.Hour
 	maxRemembered = 1000 // per origin
 	seenFile      = "remembered.json"
+	// maxAttempts is how many times a job may be started. A job the bridge stopped while
+	// printing that many times (a crash or hang each time) is failed instead of run again.
+	maxAttempts = 2
+)
+
+// Bounds on jobs waiting or printing; Submit beyond them returns ErrFull.
+const (
+	MaxPendingPerOrigin = 100
+	MaxPending          = 1000
+)
+
+// ErrFull is returned by Submit when the queue holds as many unfinished jobs as it may.
+var ErrFull = errors.New("queue full")
+
+// Failure messages the queue itself gives a job.
+const (
+	errInternal = "internal error"
+	errStopped  = "bridge stopped while printing"
 )
 
 // Job is one print job as stored on disk.
@@ -33,6 +52,8 @@ type Job struct {
 	State   string         `json:"state"`
 	Error   string         `json:"error,omitempty"`
 	Created time.Time      `json:"created"`
+	// Attempts counts the times the job was started; it is saved before each run.
+	Attempts int `json:"attempts,omitempty"`
 }
 
 // Runner prints one job. A returned error fails that job; the queue goes on with the next.
@@ -68,11 +89,13 @@ type event struct {
 	s      protocol.JobStatus
 }
 
-// New opens the queue in dir, creating it if needed. Jobs whose files remain (queued, or printing
-// when the bridge stopped) are queued again in their Created order, so after a crash a job may
-// print a second time (at-least-once).
+// New opens the queue in dir, creating it (0700) if needed. Jobs whose files remain (queued, or
+// printing when the bridge stopped) are queued again in their Created order, so after a crash a
+// job may print a second time (at-least-once). A job the bridge stopped while printing for the
+// maxAttempts-th time is failed and remembered instead, so a job that crashes or hangs the bridge
+// cannot do so on every start.
 func New(dir string, run Runner, notify func(origin string, s protocol.JobStatus)) (*Queue, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	q := &Queue{
@@ -98,6 +121,7 @@ func New(dir string, run Runner, notify func(origin string, s protocol.JobStatus
 		return nil, err
 	}
 	var jobs []*Job
+	var stopped []string // files of jobs failed for stopping the bridge
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || name == seenFile || !strings.HasSuffix(name, ".json") {
@@ -113,9 +137,27 @@ func New(dir string, run Runner, notify func(origin string, s protocol.JobStatus
 			setAside(path, err)
 			continue
 		}
+		if j.State == protocol.StatePrinting && j.Attempts >= maxAttempts {
+			j.State, j.Error = protocol.StateFailed, errStopped
+			q.rememberLocked(j.Origin, *j, j.State)
+			stopped = append(stopped, path)
+			log.Printf("queue: job %q from %q stopped the bridge %d times while printing; failed", j.Msg.ID, j.Origin, j.Attempts)
+			continue
+		}
 		j.State = protocol.StateQueued
 		j.Error = ""
 		jobs = append(jobs, j)
+	}
+	if len(stopped) > 0 {
+		// Remember the failures before deleting the files, so a crash in between fails them again.
+		if err := writeFileAtomic(filepath.Join(dir, seenFile), q.seen); err != nil {
+			return nil, err
+		}
+		for _, path := range stopped {
+			if err := os.Remove(path); err != nil {
+				log.Printf("queue: removing failed job file %s: %v", path, err)
+			}
+		}
 	}
 	sort.SliceStable(jobs, func(a, b int) bool { return jobs[a].Created.Before(jobs[b].Created) })
 	for _, j := range jobs {
@@ -138,6 +180,8 @@ func status(j *Job) protocol.JobStatus {
 
 // Submit queues a job. A known (origin, id) is not queued again: its current status is returned
 // and also notified, so a resend always gets a status through notify, like a new job's queued.
+// A new job beyond MaxPendingPerOrigin unfinished jobs of its origin, or MaxPending in all, is
+// refused with ErrFull.
 func (q *Queue) Submit(origin string, m protocol.Print) (protocol.JobStatus, error) {
 	q.mu.Lock()
 	if s, ok := q.lookupLocked(origin, m.ID); ok {
@@ -145,6 +189,10 @@ func (q *Queue) Submit(origin string, m protocol.Print) (protocol.JobStatus, err
 		q.mu.Unlock()
 		q.drain()
 		return s, nil
+	}
+	if len(q.active) >= MaxPending || q.activeOfLocked(origin) >= MaxPendingPerOrigin {
+		q.mu.Unlock()
+		return protocol.JobStatus{}, ErrFull
 	}
 	j := &Job{Origin: origin, Msg: m, State: protocol.StateQueued, Created: q.now()}
 	if err := writeFileAtomic(q.jobPath(origin, m.ID), j); err != nil {
@@ -163,6 +211,17 @@ func (q *Queue) Submit(origin string, m protocol.Print) (protocol.JobStatus, err
 	default:
 	}
 	return s, nil
+}
+
+// activeOfLocked counts origin's queued and printing jobs. Caller holds q.mu.
+func (q *Queue) activeOfLocked(origin string) int {
+	n := 0
+	for _, j := range q.active {
+		if j.Origin == origin {
+			n++
+		}
+	}
+	return n
 }
 
 // lookupLocked finds a queued, printing or recently finished job. Caller holds q.mu.
@@ -201,7 +260,7 @@ func (q *Queue) rememberLocked(origin string, j Job, state string) {
 }
 
 // Start runs the worker until ctx is cancelled. A job interrupted by cancellation stays on disk
-// and runs again after the next New.
+// and runs again after the next New; the interrupted start counts as one of its attempts.
 func (q *Queue) Start(ctx context.Context) {
 	for {
 		q.mu.Lock()
@@ -211,7 +270,10 @@ func (q *Queue) Start(ctx context.Context) {
 			q.pending = q.pending[1:]
 			j.State = protocol.StatePrinting
 		}
+		var saved Job
 		if j != nil {
+			j.Attempts++
+			saved = *j
 			q.outbox = append(q.outbox, event{j.Origin, status(j)})
 		}
 		q.mu.Unlock()
@@ -228,13 +290,28 @@ func (q *Queue) Start(ctx context.Context) {
 			return
 		}
 		q.drain()
+		// Saved before running, so a job that crashes or hangs the bridge is not retried forever.
+		if err := writeFileAtomic(q.jobPath(saved.Origin, saved.Msg.ID), saved); err != nil {
+			log.Printf("queue: saving attempt of job %q from %q: %v", saved.Msg.ID, saved.Origin, err)
+		}
 
-		err := q.run(ctx, *j)
+		err := q.runSafely(ctx, saved)
 		if err != nil && ctx.Err() != nil {
 			return // interrupted, not failed: the file stays for the next start
 		}
 		q.finish(j, err)
 	}
+}
+
+// runSafely runs the job, turning a panic in the runner into a failure of that job.
+func (q *Queue) runSafely(ctx context.Context, j Job) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("queue: job %q from %q panicked: %v\n%s", j.Msg.ID, j.Origin, p, debug.Stack())
+			err = errors.New(errInternal)
+		}
+	}()
+	return q.run(ctx, j)
 }
 
 func (q *Queue) finish(j *Job, runErr error) {

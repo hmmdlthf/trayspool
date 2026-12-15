@@ -10,6 +10,7 @@ import (
 	"image"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/hmmdlthf/printbridge/escpos"
 	"github.com/hmmdlthf/printbridge/protocol"
@@ -21,6 +22,9 @@ import (
 
 // officeRollMM is the width a receipt is drawn at for a printer that is not a receipt printer.
 const officeRollMM = 80
+
+// DefaultPickTimeout is how long the user has to choose a printer for a role.
+const DefaultPickTimeout = 60 * time.Second
 
 // Spooler hands print data to the operating system.
 type Spooler interface {
@@ -40,11 +44,12 @@ type PickPrinter func(ctx context.Context, role string, printers []protocol.Prin
 
 // Dispatcher decides how each job is printed. HTML may be nil.
 type Dispatcher struct {
-	Spooler Spooler
-	HTML    HTMLRenderer
-	Store   *store.Store
-	Shaper  *render.Shaper
-	Pick    PickPrinter
+	Spooler     Spooler
+	HTML        HTMLRenderer
+	Store       *store.Store
+	Shaper      *render.Shaper
+	Pick        PickPrinter
+	PickTimeout time.Duration // DefaultPickTimeout when zero
 
 	pickMu sync.Mutex // one role question at a time
 }
@@ -72,8 +77,12 @@ func (d *Dispatcher) Printers() ([]protocol.PrinterInfo, error) {
 	return list, nil
 }
 
-// Run prints one job. It is a queue.Runner.
+// Run prints one job. It is a queue.Runner. A job whose site is no longer allowed (blocked or
+// removed since it was queued, perhaps before a restart) fails without printing.
 func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
+	if d.Store.Site(j.Origin).Decision != store.Allowed {
+		return errors.New("site is not allowed")
+	}
 	m := j.Msg
 	printers, err := d.Spooler.Printers()
 	if err != nil {
@@ -190,7 +199,7 @@ func (d *Dispatcher) resolve(ctx context.Context, t protocol.Target, printers []
 	if d.Pick == nil {
 		return "", fmt.Errorf("no printer is set for role %q", t.Role)
 	}
-	name, err := d.Pick(ctx, t.Role, printers)
+	name, err := d.pick(ctx, t.Role, printers)
 	if err != nil {
 		return "", fmt.Errorf("choosing a printer for role %q: %w", t.Role, err)
 	}
@@ -204,6 +213,31 @@ func (d *Dispatcher) resolve(ctx context.Context, t protocol.Target, printers []
 		return "", fmt.Errorf("remembering printer for role %q: %w", t.Role, err)
 	}
 	return name, nil
+}
+
+// pick asks Pick, giving up after PickTimeout even if Pick ignores its context.
+func (d *Dispatcher) pick(ctx context.Context, role string, printers []protocol.PrinterInfo) (string, error) {
+	timeout := d.PickTimeout
+	if timeout <= 0 {
+		timeout = DefaultPickTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type answer struct {
+		name string
+		err  error
+	}
+	res := make(chan answer, 1) // a late answer is dropped
+	go func() {
+		name, err := d.Pick(ctx, role, printers)
+		res <- answer{name, err}
+	}()
+	select {
+	case a := <-res:
+		return a.name, a.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("no answer within %v", timeout)
+	}
 }
 
 func decodeBase64(data json.RawMessage) ([]byte, error) {
