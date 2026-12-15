@@ -247,6 +247,17 @@ func (s *Store) RolePrinter(role string) (string, bool) {
 	return p, ok
 }
 
+// RoleMap returns a copy of every role and the printer that serves it.
+func (s *Store) RoleMap() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := make(map[string]string, len(s.d.Roles))
+	for k, v := range s.d.Roles {
+		m[k] = v
+	}
+	return m
+}
+
 // SetRolePrinter makes printer serve role.
 func (s *Store) SetRolePrinter(role, printer string) error {
 	return s.update(func(n *data) { n.Roles[role] = printer })
