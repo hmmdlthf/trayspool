@@ -76,8 +76,15 @@ class PromptController extends ChangeNotifier {
   // Window changes run one after another, in the order they were asked for.
   Future<void> _windowOps = Future.value();
 
+  // Completes once the window has been brought forward for the current prompt, or has failed to.
+  Future<void> _currentShown = Future.value();
+
   /// The prompt showing now, an [AskEvent] or a [PickEvent], or null.
   CoreEvent? get current => _queue.isEmpty ? null : _queue.first;
+
+  /// Completes when the window is in front for [current] (or bringing it forward failed). It
+  /// never completes with an error.
+  Future<void> get currentShown => _currentShown;
 
   void _onEvent(CoreEvent e) {
     switch (e) {
@@ -117,12 +124,13 @@ class PromptController extends ChangeNotifier {
   }
 
   void _showCurrent() {
-    _onWindow(_window.bringForward);
+    _currentShown = _onWindow(_window.bringForward);
     notifyListeners();
   }
 
-  void _onWindow(Future<void> Function() op) {
-    _windowOps = _windowOps.then((_) => op()).catchError((Object e) {
+  /// Queues [op] after the window changes before it; the result completes when [op] has.
+  Future<void> _onWindow(Future<void> Function() op) {
+    return _windowOps = _windowOps.then((_) => op()).catchError((Object e) {
       stderr.writeln('TraySpool: moving the window for a prompt: $e');
     });
   }
@@ -188,6 +196,7 @@ class _PromptLayerState extends State<PromptLayer> {
           Center(
             child: _PromptFrame(
               key: ObjectKey(prompt),
+              shown: _prompts.currentShown,
               onClose: () => _prompts.dismiss(prompt),
               child: switch (prompt) {
                 AskEvent() => _AskPrompt(
@@ -208,15 +217,23 @@ class _PromptLayerState extends State<PromptLayer> {
   }
 }
 
-/// How long a new prompt ignores clicks, so a click meant for the browser, or the second click of
-/// a double-click on the prompt before, can't answer it.
+/// How long a new prompt ignores clicks and keys once its window is in front, so a click or a key
+/// meant for the browser, or the second click of a double-click on the prompt before, can't
+/// answer it.
 const promptArmDelay = Duration(milliseconds: 500);
 
 /// The dialog around a prompt: a close button, and Esc closing it, both without an answer. Its
-/// buttons take clicks only after [promptArmDelay].
+/// buttons take clicks and keyboard focus only [promptArmDelay] after [shown] completes.
 class _PromptFrame extends StatefulWidget {
-  const _PromptFrame({super.key, required this.onClose, required this.child});
+  const _PromptFrame({
+    super.key,
+    required this.shown,
+    required this.onClose,
+    required this.child,
+  });
 
+  /// Completes when the window is in front.
+  final Future<void> shown;
   final VoidCallback onClose;
   final Widget child;
 
@@ -226,17 +243,20 @@ class _PromptFrame extends StatefulWidget {
 
 class _PromptFrameState extends State<_PromptFrame> {
   bool _armed = false;
-  late final Timer _arm;
+  Timer? _arm;
 
   @override
   void initState() {
     super.initState();
-    _arm = Timer(promptArmDelay, () => setState(() => _armed = true));
+    widget.shown.whenComplete(() {
+      if (!mounted) return;
+      _arm = Timer(promptArmDelay, () => setState(() => _armed = true));
+    });
   }
 
   @override
   void dispose() {
-    _arm.cancel();
+    _arm?.cancel();
     super.dispose();
   }
 
@@ -255,7 +275,14 @@ class _PromptFrameState extends State<_PromptFrame> {
               children: [
                 Padding(
                   padding: const EdgeInsets.all(24),
-                  child: IgnorePointer(ignoring: !_armed, child: widget.child),
+                  // Until armed, neither clicks nor Tab and Enter can reach the buttons.
+                  child: ExcludeFocus(
+                    excluding: !_armed,
+                    child: IgnorePointer(
+                      ignoring: !_armed,
+                      child: widget.child,
+                    ),
+                  ),
                 ),
                 Positioned(
                   top: 4,

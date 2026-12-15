@@ -8,10 +8,18 @@ import 'package:trayspool/prompts.dart';
 
 /// Records what the prompts asked of the window.
 class FakePromptWindow implements PromptWindow {
+  FakePromptWindow({this.forward});
+
   final List<String> log = [];
 
+  /// Runs inside [bringForward], to make it slow or fail.
+  final Future<void> Function()? forward;
+
   @override
-  Future<void> bringForward() async => log.add('forward');
+  Future<void> bringForward() async {
+    log.add('forward');
+    await forward?.call();
+  }
 
   @override
   Future<void> restore() async => log.add('restore');
@@ -22,8 +30,12 @@ const _printers = [
   {'name': 'Front desk', 'default': true},
 ];
 
-Future<FakePromptWindow> _show(WidgetTester tester, FakeCore core) async {
-  final window = FakePromptWindow();
+Future<FakePromptWindow> _show(
+  WidgetTester tester,
+  FakeCore core, {
+  FakePromptWindow? window,
+}) async {
+  window ??= FakePromptWindow();
   await tester.pumpWidget(
     MaterialApp(
       builder: (context, child) =>
@@ -107,6 +119,111 @@ void main() {
       ],
     ]);
   });
+
+  /// Moves focus with Tab until the [label] button has it.
+  Future<void> tabTo(WidgetTester tester, String label) async {
+    bool focused() =>
+        Focus.of(tester.element(find.text(label))).hasPrimaryFocus;
+    for (var i = 0; i < 6 && !focused(); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(focused(), isTrue, reason: 'Tab never reached $label');
+  }
+
+  testWidgets('a new prompt ignores the keyboard at first', (tester) async {
+    final core = FakeCore();
+    await _show(tester, core);
+    core.emit(const AskEvent(1, 'https://shop.example'));
+    await tester.pump();
+    await tester.pump();
+
+    for (final key in [
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.space,
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(promptArmDelay);
+    expect(core.replies, isEmpty);
+  });
+
+  testWidgets('once armed, Tab to Allow and Enter sends allowed', (
+    tester,
+  ) async {
+    final core = FakeCore();
+    await _show(tester, core);
+    await _emit(tester, core, const AskEvent(1, 'https://shop.example'));
+
+    await tabTo(tester, 'Allow');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(_replies(core), [
+      [
+        1,
+        {'decision': 'allowed'},
+      ],
+    ]);
+  });
+
+  testWidgets('Esc closes a new prompt before it takes clicks', (tester) async {
+    final core = FakeCore();
+    final window = await _show(tester, core);
+    core.emit(const AskEvent(1, 'https://shop.example'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Allow'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Allow'), findsNothing);
+    expect(core.replies, isEmpty);
+    expect(window.log, ['forward', 'restore']);
+  });
+
+  for (final fails in [false, true]) {
+    testWidgets('a prompt takes clicks only after the window is in front '
+        '(bringing it forward ${fails ? 'fails' : 'works'})', (tester) async {
+      final core = FakeCore();
+      await _show(
+        tester,
+        core,
+        window: FakePromptWindow(
+          forward: () => Future.delayed(const Duration(seconds: 2), () {
+            if (fails) throw StateError('no window');
+          }),
+        ),
+      );
+      core.emit(const AskEvent(1, 'https://shop.example'));
+      final allow = find.widgetWithText(FilledButton, 'Allow');
+
+      Future<void> tapAllow() async {
+        await tester.tap(allow, warnIfMissed: false);
+        await tester.pump();
+      }
+
+      await tester.pump(const Duration(seconds: 1));
+      await tapAllow();
+      // 2 s for the window, then less than promptArmDelay.
+      await tester.pump(const Duration(milliseconds: 1400));
+      await tapAllow();
+      expect(core.replies, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 200));
+      await tapAllow();
+      expect(_replies(core), [
+        [
+          1,
+          {'decision': 'allowed'},
+        ],
+      ]);
+    });
+  }
 
   testWidgets('Block sends blocked', (tester) async {
     final core = FakeCore();
