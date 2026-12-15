@@ -64,30 +64,56 @@ class FfiCore implements Core {
   final _events = StreamController<CoreEvent>.broadcast();
   NativeCallable<_EmitC>? _emit;
   Completer<void>? _drained;
+  Future<void>? _starting;
+  Future<void>? _stopping;
 
   @override
   Stream<CoreEvent> get events => _events.stream;
 
+  /// Starts the core. A start during a stop waits for the stop to finish.
   @override
-  Future<void> start(CoreConfig c) async {
-    if (_emit != null) {
-      throw const CoreException('TraySpool has already started');
+  Future<void> start(CoreConfig c) {
+    if ((_emit != null && _stopping == null) || _starting != null) {
+      return Future.error(const CoreException('TraySpool has already started'));
     }
+    // Set before any await, so a stop() right after this call sees the start.
+    final starting = _starting = _startAfterStop(c);
+    return starting.whenComplete(() {
+      if (identical(_starting, starting)) _starting = null;
+    });
+  }
+
+  Future<void> _startAfterStop(CoreConfig c) async {
+    await _stopping;
+    await _start(c);
+  }
+
+  Future<void> _start(CoreConfig c) async {
     final emit = NativeCallable<_EmitC>.listener(_onEvent);
-    final code = await _startIn(
-      libraryPath,
-      jsonEncode(c.toJson()),
-      emit.nativeFunction.address,
-    );
-    if (code != 0) {
-      emit.close();
-      throw CoreException(
-        code == 1
-            ? 'TraySpool has already started'
-            : 'TraySpool could not start: its settings are not valid',
+    final int code;
+    try {
+      code = await _startIn(
+        libraryPath,
+        jsonEncode(c.toJson()),
+        emit.nativeFunction.address,
       );
+    } catch (_) {
+      emit.close();
+      rethrow;
     }
-    _emit = emit;
+    if (code == 0) {
+      _emit = emit;
+      return;
+    }
+    emit.close();
+    if (code == 1) throw const CoreException('TraySpool has already started');
+    // The core answers every call with why it could not start.
+    final answer = jsonDecode(
+      await _callIn(libraryPath, '{"method":"status"}'),
+    ) as Map<String, dynamic>;
+    throw CoreException(
+      answer['error'] as String? ?? 'TraySpool could not start',
+    );
   }
 
   @override
@@ -111,8 +137,19 @@ class FfiCore implements Core {
     }
   }
 
+  /// Stops the core. Calls at the same time share one stop; a stop during a start waits for the
+  /// start to finish, then stops the core.
   @override
-  Future<void> stop() async {
+  Future<void> stop() {
+    return _stopping ??= _stop().whenComplete(() => _stopping = null);
+  }
+
+  Future<void> _stop() async {
+    try {
+      await _starting;
+    } on Object {
+      // A failed start leaves nothing to stop.
+    }
     final emit = _emit;
     if (emit == null) return;
     await _stopIn(libraryPath);

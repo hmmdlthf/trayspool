@@ -120,15 +120,90 @@ void main() {
     expect(job.origin, _origin);
     expect(job.status['state'], 'done', reason: '${job.status['error']}');
 
-    final out = Directory('${dataDir.path}/out')
-        .listSync()
-        .whereType<File>()
-        .toList();
-    expect(out, hasLength(1));
-    expect(out.single.path, endsWith('-Receipt.bin'));
-    expect(out.single.readAsBytesSync().take(2), [0x1B, 0x40]);
+    // Off Windows the dev mode writes each print to <dataDir>/out. On Windows it goes through the
+    // spooler; TRAYSPOOL_TEST_PRN names the file port of the Receipt printer, when there is one.
+    if (!Platform.isWindows) {
+      final out = Directory('${dataDir.path}/out')
+          .listSync()
+          .whereType<File>()
+          .toList();
+      expect(out, hasLength(1));
+      expect(out.single.path, endsWith('-Receipt.bin'));
+      expect(out.single.readAsBytesSync().take(2), [0x1B, 0x40]);
+    } else if (Platform.environment['TRAYSPOOL_TEST_PRN'] case final prn?) {
+      expect(File(prn).readAsBytesSync().take(2), [0x1B, 0x40]);
+    }
 
     await messages.cancel();
     await ws.close();
+  }, skip: skip);
+
+  CoreConfig config() => CoreConfig(
+    dataDir: dataDir.path,
+    tlsDir: '${dataDir.path}/tls',
+    version: '9.9.9-ffi',
+    plainAddr: '127.0.0.1:0',
+  );
+
+  test(
+    'two stop() calls at once both finish, and the core starts again',
+    () async {
+      await Future.wait([core.stop(), core.stop()])
+          .timeout(const Duration(seconds: 20));
+      await expectLater(core.call('status'), throwsA(isA<CoreException>()));
+      await core.start(config());
+      final status = await core.call('status') as Map<String, dynamic>;
+      expect(status['addrs'], hasLength(1));
+    },
+    skip: skip,
+  );
+
+  test(
+    'stop() during start() waits for the start, then stops the core',
+    () async {
+      await core.stop();
+      final starting = core.start(config());
+      final stopping = core.stop();
+      await starting;
+      await stopping.timeout(const Duration(seconds: 20));
+      await expectLater(
+        core.call('status'),
+        throwsA(
+          isA<CoreException>().having(
+            (e) => e.message,
+            'message',
+            'TraySpool has not started',
+          ),
+        ),
+      );
+      await core.start(config());
+    },
+    skip: skip,
+  );
+
+  test('a start the core refuses throws why', () async {
+    await core.stop();
+    await expectLater(
+      core.start(
+        CoreConfig(
+          dataDir: dataDir.path,
+          tlsDir: '${dataDir.path}/tls',
+          version: '9.9.9-ffi',
+          plainAddr: '10.0.0.1:0',
+        ),
+      ),
+      throwsA(
+        isA<CoreException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            startsWith('TraySpool could not start: '),
+            contains('not a loopback'),
+          ),
+        ),
+      ),
+    );
+    await core.start(config()); // a good start clears the reason
+    expect((await core.call('status') as Map)['version'], '9.9.9-ffi');
   }, skip: skip);
 }

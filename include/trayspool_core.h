@@ -27,10 +27,12 @@ typedef void (*ts_emit_fn)(char *event_json);
 /* TS_Start starts the core. config_json is
  * {"dataDir","tlsDir","version","installRoot","plainAddr","tlsAddr"}; the last three are optional.
  * Returns 0 ok (also when a port can't be bound: status.startError says why), 1 already started,
- * 2 bad config. */
+ * 2 bad config or the core can't be built; then, until a start succeeds, every TS_Call answers
+ * {"error":"TraySpool could not start: <reason>"}. */
 TS_API int TS_Start(const char *config_json, ts_emit_fn emit);
 
-/* TS_Call runs {"method":"…","params":{…}} and returns {"result":…} or {"error":"…"}.
+/* TS_Call runs {"method":"…","params":{…}} and returns {"result":…} or {"error":"…"}. While the
+ * core is not running it answers an error: why the last start failed, or that it has not started.
  * Never NULL; free with TS_Free. */
 TS_API char *TS_Call(const char *request_json);
 

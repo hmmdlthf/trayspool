@@ -110,3 +110,18 @@ func TestNewHostDevMode(t *testing.T) {
 		t.Fatalf("printers = %v", names)
 	}
 }
+
+func TestNotRunningAnswer(t *testing.T) {
+	if got := string(notRunningAnswer("")); got != `{"error":"TraySpool has not started"}` {
+		t.Fatalf("no start error: %s", got)
+	}
+	var a struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(notRunningAnswer(`load winspool.drv: "x" not found`), &a); err != nil {
+		t.Fatal(err)
+	}
+	if want := `TraySpool could not start: load winspool.drv: "x" not found`; a.Error != want {
+		t.Fatalf("error = %q, want %q", a.Error, want)
+	}
+}

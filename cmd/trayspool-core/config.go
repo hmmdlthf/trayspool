@@ -102,3 +102,16 @@ func newHost(c startConfig, emit func([]byte)) (*host.Host, error) {
 		AutoStart: autostart.Adapter{Exe: autoStartExe(c.InstallRoot, self)},
 	})
 }
+
+// notRunningAnswer is TS_Call's answer while no host runs: why the last TS_Start failed, when
+// it did (startErr), otherwise that the core has not started.
+func notRunningAnswer(startErr string) []byte {
+	msg := "TraySpool has not started"
+	if startErr != "" {
+		msg = "TraySpool could not start: " + startErr
+	}
+	b, _ := json.Marshal(struct {
+		Error string `json:"error"`
+	}{msg})
+	return b
+}
