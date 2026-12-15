@@ -12,8 +12,12 @@ import 'html_render.dart';
 import 'paths.dart';
 import 'tray.dart';
 
-/// This build's version; the core reports it in `status`.
-const appVersion = '1.0.0';
+/// This build's version; the core reports it in `status`. scripts/build-windows.ps1 sets it with
+/// `--dart-define=TRAYSPOOL_VERSION=X.Y.Z`.
+const appVersion = String.fromEnvironment(
+  'TRAYSPOOL_VERSION',
+  defaultValue: '1.0.0',
+);
 
 Future<void> main(List<String> argv) async {
   WidgetsFlutterBinding.ensureInitialized();

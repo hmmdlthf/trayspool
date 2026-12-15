@@ -1,3 +1,4 @@
 .superpowers/
 winspool/pdfium.dll
 *.private
+/dist/

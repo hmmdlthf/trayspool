@@ -1,0 +1,127 @@
+# Tests on Linux and Windows, and builds the Windows release zip.
+#
+# A tag vX.Y.Z builds version X.Y.Z; anything else builds 0.0.0. The update key is the PUBLIC key
+# from "trayspool-release keygen", kept in the repository variable TRAYSPOOL_UPDATE_KEY; without
+# it the zip never updates itself. Signing latest.json is a separate step the owner runs with the
+# private key, which CI never sees.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+      - name: Linux libraries for the Flutter app (tray and window)
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev
+
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -race ./...
+      - name: go vet for Windows
+        run: GOOS=windows go vet ./...
+
+      - name: flutter analyze
+        working-directory: app
+        run: flutter analyze
+      - name: flutter test
+        working-directory: app
+        run: flutter test
+      - name: Build the core library
+        run: go build -buildmode=c-shared -o app/linux/core/libtrayspool_core.so ./cmd/trayspool-core
+      - name: flutter test --tags ffi
+        working-directory: app
+        run: TRAYSPOOL_CORE_LIB=$PWD/linux/core/libtrayspool_core.so flutter test --tags ffi
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+      - name: MinGW-w64 gcc (for cgo)
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Add-Content -Path $env:GITHUB_PATH -Value 'C:\ProgramData\mingw64\mingw64\bin'
+          }
+      - name: Show the tools
+        run: |
+          go version
+          gcc --version
+          flutter --version
+
+      - name: Test printers
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-printers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The ffi test prints to a printer named Receipt.
+          Add-PrinterPort -Name 'C:\trayspool-test\receipt.prn'
+          Add-Printer -Name 'Receipt' -DriverName 'Generic / Text Only' -PortName 'C:\trayspool-test\receipt.prn'
+
+      - name: go test, with the test printers
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fetch-pdfium.ps1 -Dest winspool
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CGO_ENABLED = '1'
+          $env:TRAYSPOOL_PRINTER_TESTS = '1'
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the release
+        env:
+          UPDATE_KEY: ${{ vars.TRAYSPOOL_UPDATE_KEY }}
+        run: |
+          $version = '0.0.0'
+          if ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') { $version = $Matches[1] }
+          Add-Content -Path $env:GITHUB_ENV -Value "TRAYSPOOL_VERSION=$version"
+          $build = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts\build-windows.ps1', '-Version', $version)
+          if ($env:UPDATE_KEY) { $build += @('-UpdateKey', $env:UPDATE_KEY) }
+          powershell @build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: flutter test --tags ffi, against the DLL
+        working-directory: app
+        run: |
+          Remove-Item C:\trayspool-test\receipt.prn -ErrorAction SilentlyContinue
+          $env:TRAYSPOOL_CORE_LIB = "$PWD\windows\core\trayspool_core.dll"
+          $env:TRAYSPOOL_TEST_PRN = 'C:\trayspool-test\receipt.prn'
+          flutter test --tags ffi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test the built app
+        run: |
+          $app = Join-Path $PWD "dist\TraySpool-$env:TRAYSPOOL_VERSION\app-$env:TRAYSPOOL_VERSION\trayspool.exe"
+          go run ./cmd/trayspool-smoke -app $app -printer 'TraySpool Test Raw' -port-file C:\trayspool-test\raw.prn
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trayspool-${{ env.TRAYSPOOL_VERSION }}-windows-x64
+          path: dist/trayspool-*-windows-x64.zip
+          if-no-files-found: error
