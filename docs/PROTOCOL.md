@@ -137,6 +137,22 @@ Rules for `html` data, checked when the message arrives (a broken one is answere
 - `html` is at most 5 MiB.
 - `url` is an absolute `http` or `https` URL on the same origin as the page that sent the job (same scheme, host and port; `HTTPS://Shop.Example:443/r` matches `https://shop.example`). `file://` and other-site URLs are refused.
 
+How an `html` page is drawn (the Windows app draws it with Microsoft Edge WebView2, off screen):
+
+- A `url` is fetched by the bridge, without the user's browser cookies or logins. For a page behind
+  a login, send the markup in `html` instead.
+- Relative links in `html` markup (images, stylesheets, scripts) resolve against your site's
+  origin, unless the markup has its own `<base href>`.
+- Scripts run. Dialogs, new windows and downloads do not.
+- The page cannot load `file:` URLs, URLs with a user name or password, or the bridge's own ports
+  on the computer (17890 and 17891, and any port the bridge listens on). Those requests fail.
+- The page has 30 seconds to load and be printed to PDF. After that the job fails with "the page
+  took too long to load". A page that fails to load fails the job with "the page could not be
+  loaded".
+- Without `paperMM` the page is A4; without `marginMM` (or with 0) the margins are 10 mm.
+- The PC needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 usually have. Without
+  it the job fails with "html printing needs the Microsoft Edge WebView2 Runtime".
+
 `options` (all optional):
 
 | Field | Meaning |

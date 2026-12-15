@@ -9,6 +9,7 @@
 
 #include <memory>
 
+#include "html_renderer.h"
 #include "win32_window.h"
 
 // WM_COPYDATA from a second launch: dwData kInstanceCopyDataId, data "show" (no NUL).
@@ -42,6 +43,9 @@ class FlutterWindow : public Win32Window {
   // trayspool/instance: passes a second launch's "show" to Dart.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       instance_channel_;
+
+  // trayspool/html: turns HTML jobs into PDFs.
+  std::unique_ptr<HtmlRenderer> html_renderer_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

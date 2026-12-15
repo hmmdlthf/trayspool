@@ -33,6 +33,8 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(), "trayspool/instance",
           &flutter::StandardMethodCodec::GetInstance());
+  html_renderer_ =
+      std::make_unique<HtmlRenderer>(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -50,6 +52,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  html_renderer_ = nullptr;
   instance_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

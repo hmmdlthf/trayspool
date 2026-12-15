@@ -29,6 +29,16 @@ var (
 	errPageNotRender = errors.New("the page could not be rendered")
 )
 
+// plainRenderErrors are the UI's render errors that reach the site as they are; any other
+// error the UI sends is logged and the site gets errPageNotRender.
+var plainRenderErrors = map[string]bool{
+	"the page could not be loaded":                            true,
+	"the page took too long to load":                          true,
+	"html printing needs the Microsoft Edge WebView2 Runtime": true,
+	"html printing is not available on this system":           true,
+	"another page is still being rendered":                    true,
+}
+
 // Events to the UI.
 type (
 	askEvent struct {
@@ -249,6 +259,9 @@ func (r renderer) RenderPDF(ctx context.Context, origin, html, url string, o pro
 	}
 	if err := json.Unmarshal(reply, &p); err != nil || !p.OK {
 		log.Printf("host: render %d for %s failed: %s %v", id, origin, p.Error, err)
+		if err == nil && plainRenderErrors[p.Error] {
+			return nil, errors.New(p.Error)
+		}
 		return nil, errPageNotRender
 	}
 	pdf, err := readPDF(path)

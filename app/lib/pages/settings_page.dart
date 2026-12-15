@@ -3,9 +3,11 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core.dart';
+import '../html_render.dart' show webView2DownloadUrl;
 import 'notice_banner.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -14,6 +16,7 @@ class SettingsPage extends StatefulWidget {
     required this.core,
     this.startFailure,
     this.onStartAgain,
+    this.webView2Missing,
   });
 
   final Core core;
@@ -24,6 +27,10 @@ class SettingsPage extends StatefulWidget {
 
   /// Starts the core again after [startFailure]; the parent then passes the new failure or null.
   final Future<void> Function()? onStartAgain;
+
+  /// Whether the WebView2 Runtime, which HTML printing needs, is missing; a notice says where
+  /// to get it.
+  final Future<bool> Function()? webView2Missing;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -36,6 +43,7 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _autostartError;
   Map<String, dynamic>? _update;
   bool _retrying = false;
+  bool _noWebView2 = false;
   StreamSubscription<CoreEvent>? _events;
 
   Core get _core => widget.core;
@@ -49,6 +57,12 @@ class _SettingsPageState extends State<SettingsPage> {
     _loadStatus();
     _loadAutostart();
     _loadUpdate();
+    _loadWebView2();
+  }
+
+  Future<void> _loadWebView2() async {
+    final missing = await widget.webView2Missing?.call() ?? false;
+    if (mounted && missing) setState(() => _noWebView2 = true);
   }
 
   @override
@@ -178,6 +192,20 @@ class _SettingsPageState extends State<SettingsPage> {
             text: warning,
             color: theme.colorScheme.tertiaryContainer,
             icon: Icons.warning_amber_outlined,
+          ),
+        if (_noWebView2)
+          NoticeBanner(
+            text:
+                'HTML printing needs the Microsoft Edge WebView2 Runtime. '
+                'Download it from $webView2DownloadUrl',
+            color: theme.colorScheme.tertiaryContainer,
+            icon: Icons.warning_amber_outlined,
+            action: TextButton(
+              onPressed: () => Clipboard.setData(
+                const ClipboardData(text: webView2DownloadUrl),
+              ),
+              child: const Text('Copy link'),
+            ),
           ),
         if (s != null) ...[
           ListTile(

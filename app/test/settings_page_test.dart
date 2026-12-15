@@ -19,11 +19,16 @@ Future<void> _show(
   WidgetTester tester,
   Core core, {
   String? startFailure,
+  Future<bool> Function()? webView2Missing,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: SettingsPage(core: core, startFailure: startFailure),
+        body: SettingsPage(
+          core: core,
+          startFailure: startFailure,
+          webView2Missing: webView2Missing,
+        ),
       ),
     ),
   );
@@ -222,5 +227,30 @@ void main() {
       find.text('Version 1.3.0 is ready. It installs when TraySpool restarts.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a missing WebView2 Runtime shows a notice with the link', (
+    tester,
+  ) async {
+    final core = FakeCore(results: {'status': _status()});
+    await _show(tester, core, webView2Missing: () async => true);
+
+    expect(
+      find.textContaining(
+        'HTML printing needs the Microsoft Edge WebView2 Runtime',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('https://go.microsoft.com/fwlink/p/?LinkId=2124703'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('no notice when the WebView2 Runtime is there', (tester) async {
+    final core = FakeCore(results: {'status': _status()});
+    await _show(tester, core, webView2Missing: () async => false);
+
+    expect(find.textContaining('WebView2'), findsNothing);
   });
 }

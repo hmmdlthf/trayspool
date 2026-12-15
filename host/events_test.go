@@ -187,6 +187,27 @@ func TestRenderErrorHidesDetail(t *testing.T) {
 	}
 }
 
+func TestRenderPassesPlainReasons(t *testing.T) {
+	h, rec, _ := startHost(t, nil)
+	c := connectAllowed(t, h)
+	for i, reason := range []string{
+		"the page could not be loaded",
+		"the page took too long to load",
+		"html printing needs the Microsoft Edge WebView2 Runtime",
+		"html printing is not available on this system",
+		"another page is still being rendered",
+	} {
+		id := fmt.Sprintf("p%d", i)
+		send(t, c, htmlJob(id))
+		e := rec.next(t, "render")
+		b, _ := json.Marshal(map[string]string{"error": reason})
+		h.Reply(eventID(t, e), b)
+		if s := finalStatus(t, c, id); s.State != protocol.StateFailed || !strings.HasSuffix(s.Error, reason) {
+			t.Fatalf("reply %q: status = %+v", reason, s)
+		}
+	}
+}
+
 func TestRenderKeepsPDFWhenAsked(t *testing.T) {
 	t.Setenv("TRAYSPOOL_KEEP_RENDER", "1")
 	h, rec, _ := startHost(t, nil)

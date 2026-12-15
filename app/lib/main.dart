@@ -8,6 +8,7 @@ import 'app.dart';
 import 'args.dart';
 import 'core/core.dart';
 import 'core/ffi_core.dart';
+import 'html_render.dart';
 import 'paths.dart';
 import 'tray.dart';
 
@@ -68,9 +69,17 @@ Future<void> main(List<String> argv) async {
     }
   }
 
+  // Listening before the core starts, so no render is missed. Lives as long as the app.
+  final html = HtmlRenderer(core: core, userDataDir: paths.webviewDir);
+
   final startFailure = await startCore();
   runApp(
-    TraySpoolApp(core: core, startFailure: startFailure, startCore: startCore),
+    TraySpoolApp(
+      core: core,
+      startFailure: startFailure,
+      startCore: startCore,
+      webView2Missing: Platform.isWindows ? html.runtimeMissing : null,
+    ),
   );
   try {
     await TrayShell(stopCore: core.stop).start(background: args.background);
