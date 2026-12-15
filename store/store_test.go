@@ -167,3 +167,35 @@ func TestConcurrent(t *testing.T) {
 		<-done
 	}
 }
+
+func TestSetSiteRejectsOtherDecisions(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []Decision{Unknown, "maybe"} {
+		if err := s.SetSite("https://a.example", d); err == nil {
+			t.Errorf("SetSite(%q) accepted", d)
+		}
+	}
+	if len(s.Sites()) != 0 {
+		t.Error("a site was recorded")
+	}
+}
+
+func TestSetReceiptValidates(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []ReceiptPrinter{{Name: "", RollMM: 58}, {Name: "T", RollMM: 0}, {Name: "T", RollMM: 70}} {
+		if err := s.SetReceipt(p); err == nil {
+			t.Errorf("SetReceipt(%+v) accepted", p)
+		}
+	}
+	for _, mm := range []int{58, 80} {
+		if err := s.SetReceipt(ReceiptPrinter{Name: "T", RollMM: mm}); err != nil {
+			t.Errorf("rollMM %d: %v", mm, err)
+		}
+	}
+}

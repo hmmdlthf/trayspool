@@ -409,3 +409,16 @@ func TestProtocolExampleReceiptPrintsAndHasInkOnEveryTextLine(t *testing.T) {
 		}
 	}
 }
+
+func TestRunIsSingleUse(t *testing.T) {
+	skipIfPortsBusy(t, PlainAddr)
+	b, _ := newBridge(t, nil)
+	stop := runBridge(t, b)
+	if err := b.Run(context.Background()); err == nil {
+		t.Error("second Run while running: want an error")
+	}
+	stop()
+	if err := b.Run(context.Background()); err == nil {
+		t.Error("Run after stopping: want an error")
+	}
+}

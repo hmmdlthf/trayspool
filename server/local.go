@@ -276,7 +276,7 @@ func (l *Local) run(ws *websocket.Conn, origin string) {
 }
 
 // Revoke closes every open connection of origin with close code 1008. Call it after blocking or
-// removing the site in the store, so the site cannot reconnect.
+// removing the site in the store, which is what refuses the site's next connection.
 func (l *Local) Revoke(origin string) {
 	key := l.Store.Site(origin).Origin // the normalised origin connections are kept under
 	if key == "" {

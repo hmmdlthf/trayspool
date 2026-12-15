@@ -20,7 +20,9 @@ const ws = new WebSocket("ws://127.0.0.1:17890");
 The bridge listens on the loopback address `127.0.0.1` only. It is never reachable from another
 computer. Use the address, not `localhost`, so the name cannot resolve elsewhere. A page served over
 `https://` may need the `wss://` address, because browsers can refuse a plain `ws://` connection from
-a secure page (most treat `127.0.0.1` as a secure destination, but not all).
+a secure page (most treat `127.0.0.1` as a secure destination, but not all). `wss://` works only with a
+certificate for `127.0.0.1` that the browser trusts; the bridge's setup script makes one on each
+computer.
 
 ### Who may connect
 
@@ -36,15 +38,22 @@ remembered.
 | Origin not decided yet | the prompt is shown and the handshake waits for the answer, **up to 60 seconds** |
 | Origin the user allowed | the connection is accepted |
 | Prompt answered "block", or not answered in 60 seconds, or the bridge has no one to ask | HTTP `403` |
+| Origin not decided yet while another site's prompt is open | HTTP `403` at once, without a prompt |
+| Origin whose prompt timed out or failed less than 30 seconds ago | HTTP `403` at once, without a prompt |
 
 A refused site learns nothing: no printer list, no version. From a page, a refusal is only a
 failed connection (`onerror`, then `onclose`; the browser hides the status code). An unanswered
 prompt stores nothing, so the site may connect again later and the prompt appears again. A "block"
-answer is remembered. Origins are compared as `scheme://host[:port]` in lower case, without the
+answer is remembered. Only one prompt is shown at a time, for all sites together: more connections
+from the site being asked about wait for the same prompt, any other undecided site is refused until
+it closes. After a prompt times out or fails, that site is refused without a prompt for 30 seconds,
+then may ask again. Origins are compared as `scheme://host[:port]` in lower case, without the
 default port.
 
-If the user blocks or removes a site while it is connected, the bridge closes that connection with
-close code `1008` when the site sends its next `printers.list` or `print` message.
+If the user blocks or removes a site while it is connected, the bridge closes its connections with
+close code `1008`: at once when the bridge's site list does it, and in any case when the site sends
+its next `printers.list` or `print` message. Jobs of that site still waiting fail with
+"site is not allowed".
 
 Messages larger than 10 MiB close the connection with code `1009`. Base64 data grows by a third, so
 keep a PDF or image under about 7 MB.
@@ -106,10 +115,11 @@ user has assigned to it.
 | `data` | Depends on `kind`, see below |
 | `options` | Optional |
 
-`printer` by **name** must be an installed printer. `printer` by **role** is a label you choose
-(`receipt`, `kitchen`, `report`...). The first time a role is used and the user has not assigned
-it, the bridge asks them which printer should serve it, and remembers the answer. Roles let your
-site avoid knowing printer names.
+`printer` by **name** must be an installed printer. `printer` by **role** is one of `receipt`,
+`kitchen`, `label` or `document`; any other role is a `bad_request`. The first time a role is used
+and the user has not assigned it, the bridge asks them which printer should serve it, and remembers
+the answer. If they do not choose within 60 seconds, the job fails and nothing is remembered. Roles
+let your site avoid knowing printer names.
 
 `data` per `kind`:
 
@@ -125,10 +135,12 @@ site avoid knowing printer names.
 
 | Field | Meaning |
 | --- | --- |
-| `copies` | copies to print, default 1. For `receipt` the document's own `copies` is used instead |
-| `paperMM` | `[width, height]` in millimetres, for `pdf`, `image` and `html` |
+| `copies` | copies to print, 0 to 100, default 1. For `receipt` the document's own `copies` is used instead |
+| `paperMM` | `[width, height]` in millimetres, each 10 to 1000 (or 0 for unset), for `pdf`, `image` and `html` |
 | `orientation` | `"portrait"` or `"landscape"`, for `pdf`, `image` and `html` |
-| `marginMM` | margin in millimetres, for `pdf`, `image` and `html` |
+| `marginMM` | margin in millimetres, 0 to 50, for `pdf`, `image` and `html` |
+
+Options outside these ranges are a `bad_request`.
 
 A receipt sent to a printer the user set up as a receipt printer is drawn at that printer's roll
 width and sent as ESC/POS raster, with a cut at the end if the document has a `cut` block. A receipt
@@ -145,13 +157,19 @@ There is **no direct reply** to `print`. Its progress arrives as `job.status` me
 {"type": "job.status", "id": "order-1042-receipt", "state": "failed", "error": "printer \"Receipt58\" is not installed"}
 ```
 
-States, in order: `queued`, `printing`, then `done` or `failed`. `error` is present only with
+States, in order: `queued`, `printing`, then `done` or `failed` (one exception below: after a
+restart a job can go back from `printing` to `queued`). `error` is present only with
 `failed` and says why (printer offline, receipt not valid, ...). `done` means the operating system's
 print spooler accepted the job; it does not mean paper has come out.
 
 Jobs run one at a time, in the order they were sent. A failed job does not stop the ones behind it.
-Jobs wait on disk, so they survive the bridge restarting (a job that was printing at that moment may
-print a second time).
+Jobs wait on disk, so they survive the bridge restarting. A job that was printing at that moment is
+`queued` again and may print a second time. If the bridge stops while printing the same job a second
+time (it crashed or hung on it), that job is not tried again: it fails with
+"bridge stopped while printing".
+
+At most 100 jobs per site, and 1,000 in all, can wait or print at once. A `print` beyond that is
+refused with `queue_error` "queue full"; send it again once some of your jobs are done.
 
 Every status goes to **every open connection of the same origin**, not only the one that sent the
 `print`. A page with two tabs sees both tabs' jobs. Ignore ids you did not send.
@@ -166,8 +184,8 @@ The connection stays open after an error.
 
 | `code` | Meaning |
 | --- | --- |
-| `bad_request` | The message is not a JSON object with a `type`, has an unknown `type`, a `print` is malformed, has an empty `id`, or `printer` does not have exactly one of `role` and `name` |
-| `queue_error` | The bridge could not save the job. Nothing was queued; send it again |
+| `bad_request` | The message is not a JSON object with a `type`, has an unknown `type`, a `print` is malformed, has an empty `id`, `printer` does not have exactly one of `role` and `name`, the role is not one of the four, or an option is out of range |
+| `queue_error` | Nothing was queued. `message` is "queue full" (too many of your jobs are waiting, see above) or "could not queue the job" (the bridge could not save it); send it again later |
 | `printers_error` | The bridge could not list the printers |
 
 Problems found while printing (unknown printer, unparseable receipt, offline printer) are not
@@ -179,12 +197,12 @@ runs.
 Every `print` has an `id` you choose, and it must not be empty. The bridge prints a given
 (site, `id`) once. Sending the same `id` again does not print it again: the bridge replies with
 that job's current status instead (`queued`, `printing`, `done` or `failed`), as a `job.status`
-message. It remembers finished ids for 24 hours.
+message. It remembers finished ids for 24 hours, and at most the last 1,000 per site.
 
 Use this to retry safely after a dropped connection: derive the id from what you are printing
 (`order-1042-receipt`), resend, and wait for `done`. Because a resend produces another `job.status`
 for the same id, **your code must accept repeated statuses**, including `done` twice. For one id the
-statuses only move forward. A job that failed stays failed under its id: a resend answers `failed`
+statuses only move forward, except `printing` back to `queued` after a bridge restart. A job that failed stays failed under its id: a resend answers `failed`
 again and does not try again. To print on purpose again (a reprint, or a retry after a failure), use
 a new id (`order-1042-receipt-2`).
 
@@ -192,7 +210,8 @@ a new id (`order-1042-receipt-2`).
 
 The `data` of a `receipt` job. The bridge draws every glyph itself with bundled fonts, so Latin,
 Sinhala, Tamil and Arabic print on any receipt printer, even a line mixing them. The printer's own
-text modes and code pages are never used.
+text modes and code pages are never used. A character none of the bundled fonts has (emoji, Chinese,
+Japanese, Korean...) prints as an empty box.
 
 ```json
 {
@@ -210,6 +229,7 @@ text modes and code pages are never used.
 | `rollMM` | `58` or `80`, default `80`. Accepted for your own bookkeeping: the width actually used comes from the printer (58 mm is 384 dots, 80 mm is 576 dots) |
 | `marginMM` | left and right margin and bottom margin, default 2 |
 | `copies` | default 1 |
+| `font` | reserved; ignored for now |
 | `blocks` | the content, top to bottom |
 
 Text that is wider than the roll wraps onto the next line; it is never cut off.
@@ -322,6 +342,8 @@ ws.onclose = (e) => { /* 1008: the site was blocked; 1009: a message was over 10
 `go run ./cmd/printbridge-dev -data ./data -out ./out -printers "Receipt58,Office" -receipt "Receipt58=58" -role "receipt=Receipt58" -allow "http://localhost:8080"`
 starts the bridge with a fake spooler that writes every job to `./out` instead of printing:
 `<n>-<printer>.bin` for ESC/POS to a receipt printer, `.png` for an image or a receipt to an office
-printer, `.pdf` for a PDF. Only the origins given to `-allow` can connect; every other site is
-refused without a prompt. `go run ./cmd/printbridge-dev/client -origin http://localhost:8080 message.json`
+printer, `.pdf` for a PDF. There is no prompt: the origins given to `-allow` are stored as allowed
+in the `-data` directory, and stay allowed on later runs, with or without `-allow`, until that
+directory is deleted. Every other site is refused. `-receipt` must name printers listed in
+`-printers`. `go run ./cmd/printbridge-dev/client -origin http://localhost:8080 message.json`
 sends a `print` message from a file and prints the statuses.

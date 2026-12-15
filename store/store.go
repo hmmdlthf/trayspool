@@ -188,8 +188,12 @@ func (s *Store) Site(origin string) Site {
 	return Site{Origin: key}
 }
 
-// SetSite records the user's decision about origin.
+// SetSite records the user's decision about origin: Allowed or Blocked. To forget a site, use
+// RemoveSite.
 func (s *Store) SetSite(origin string, d Decision) error {
+	if d != Allowed && d != Blocked {
+		return fmt.Errorf("store: decision %q is not allowed or blocked", d)
+	}
 	key, err := normalizeOrigin(origin)
 	if err != nil {
 		return err
@@ -271,8 +275,15 @@ func (s *Store) Receipt(printer string) (ReceiptPrinter, bool) {
 	return p, ok
 }
 
-// SetReceipt marks a printer as a thermal receipt printer.
+// SetReceipt marks a printer as a thermal receipt printer. It needs a name and a roll of 58 or
+// 80 mm.
 func (s *Store) SetReceipt(p ReceiptPrinter) error {
+	if p.Name == "" {
+		return errors.New("store: receipt printer needs a name")
+	}
+	if p.RollMM != 58 && p.RollMM != 80 {
+		return fmt.Errorf("store: rollMM %d is not 58 or 80", p.RollMM)
+	}
 	return s.update(func(n *data) { n.Receipts[p.Name] = p })
 }
 

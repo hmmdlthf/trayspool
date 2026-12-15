@@ -1,5 +1,6 @@
 // Command printbridge-dev runs the bridge headless for development: it prints to files, and only
-// the origins given with -allow can connect.
+// allowed origins can connect. -allow stores origins as allowed in -data, so they stay allowed on
+// later runs with the same -data.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,8 +21,8 @@ import (
 	"github.com/hmmdlthf/printbridge/store"
 )
 
-// refuseAll is the Approver of the dev runner: there is no prompt, so a site that is not
-// pre-allowed is refused. Nothing is stored, so -allow can be changed and the runner restarted.
+// refuseAll is the Approver of the dev runner: there is no prompt, so a site that is not allowed
+// is refused. Nothing is stored for it, so it can be allowed with -allow on a later run.
 type refuseAll struct{}
 
 func (refuseAll) Ask(_ context.Context, origin string) (store.Decision, error) {
@@ -38,7 +40,7 @@ func main() {
 	printers := flag.String("printers", "Receipt58,Office", "comma-separated printer names to offer")
 	receipt := flag.String("receipt", "Receipt58=58", `comma-separated receipt printers as "Name=rollMM" (58 or 80)`)
 	roles := flag.String("role", "receipt=Receipt58", `comma-separated role mappings as "role=Printer"`)
-	allow := flag.String("allow", "", "comma-separated origins allowed without a prompt, e.g. http://localhost:8080")
+	allow := flag.String("allow", "", "comma-separated origins to store as allowed in -data, e.g. http://localhost:8080")
 	flag.Parse()
 
 	if err := run(*data, *out, *printers, *receipt, *roles, *allow); err != nil {
@@ -63,13 +65,12 @@ func run(data, out, printers, receipt, roles, allow string) error {
 			return err
 		}
 	}
-	for _, kv := range split(receipt) {
-		name, mm, ok := strings.Cut(kv, "=")
-		n, err := strconv.Atoi(mm)
-		if !ok || err != nil || (n != 58 && n != 80) {
-			return fmt.Errorf(`-receipt %q: want "Name=58" or "Name=80"`, kv)
-		}
-		if err := st.SetReceipt(store.ReceiptPrinter{Name: name, RollMM: n}); err != nil {
+	receipts, err := parseReceipts(receipt, split(printers))
+	if err != nil {
+		return err
+	}
+	for _, p := range receipts {
+		if err := st.SetReceipt(p); err != nil {
 			return err
 		}
 	}
@@ -90,6 +91,23 @@ func run(data, out, printers, receipt, roles, allow string) error {
 		return err
 	}
 	return nil
+}
+
+// parseReceipts reads the -receipt flag: "Name=rollMM" entries naming printers of -printers.
+func parseReceipts(flagValue string, printers []string) ([]store.ReceiptPrinter, error) {
+	var out []store.ReceiptPrinter
+	for _, kv := range split(flagValue) {
+		name, mm, ok := strings.Cut(kv, "=")
+		n, err := strconv.Atoi(mm)
+		if !ok || err != nil || (n != 58 && n != 80) || name == "" {
+			return nil, fmt.Errorf(`-receipt %q: want "Name=58" or "Name=80"`, kv)
+		}
+		if !slices.Contains(printers, name) {
+			return nil, fmt.Errorf("-receipt %q: %q is not one of -printers", kv, name)
+		}
+		out = append(out, store.ReceiptPrinter{Name: name, RollMM: n})
+	}
+	return out, nil
 }
 
 func split(s string) []string {

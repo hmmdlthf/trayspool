@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -48,6 +49,7 @@ type Bridge struct {
 	tls   *tls.Config // nil: no wss listener
 
 	mu    sync.Mutex
+	ran   bool     // Run was called
 	bound []string // addresses of the listeners opened by Run
 }
 
@@ -98,8 +100,15 @@ func (b *Bridge) Addrs() []string {
 }
 
 // Run serves until ctx is cancelled, then returns nil. It returns an error at once if a port
-// cannot be bound.
+// cannot be bound. A Bridge runs once: a second call returns an error.
 func (b *Bridge) Run(ctx context.Context) error {
+	b.mu.Lock()
+	ran := b.ran
+	b.ran = true
+	b.mu.Unlock()
+	if ran {
+		return errors.New("printbridge: Run was already called")
+	}
 	plain, err := net.Listen("tcp", PlainAddr)
 	if err != nil {
 		return err
@@ -128,7 +137,12 @@ func (b *Bridge) Run(ctx context.Context) error {
 		s := &http.Server{Handler: b.local.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, s)
 		wg.Add(1)
-		go func() { defer wg.Done(); s.Serve(tl) }()
+		go func() {
+			defer wg.Done()
+			if err := s.Serve(tl); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("printbridge: serving %s: %v", tl.Addr(), err)
+			}
+		}()
 	}
 
 	<-ctx.Done()
