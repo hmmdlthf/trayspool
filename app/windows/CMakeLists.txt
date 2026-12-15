@@ -84,6 +84,8 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 # The TraySpool core (Go, c-shared, built with MinGW-w64) and PDFium, put in windows/core/ before
 # the app is built:
 #   go build -buildmode=c-shared -o app/windows/core/trayspool_core.dll ./cmd/trayspool-core
+# A release build adds the update key (without it, updates are off):
+#   -ldflags "-X github.com/hmmdlthf/trayspool/update.PublicKeyBase64=<base64 public key>"
 foreach(core_file trayspool_core.dll pdfium.dll)
   set(core_path "${CMAKE_CURRENT_SOURCE_DIR}/core/${core_file}")
   if(NOT EXISTS "${core_path}")

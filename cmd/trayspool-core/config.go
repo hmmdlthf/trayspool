@@ -11,6 +11,7 @@ import (
 
 	"github.com/hmmdlthf/trayspool/autostart"
 	"github.com/hmmdlthf/trayspool/host"
+	"github.com/hmmdlthf/trayspool/update"
 )
 
 // TS_Start's return codes.
@@ -19,9 +20,6 @@ const (
 	startAlready   = 1
 	startBadConfig = 2
 )
-
-// launcherName is the launcher in the install root that starts the current version.
-const launcherName = "trayspool-launch.exe"
 
 // startConfig is TS_Start's config JSON. InstallRoot, PlainAddr and TLSAddr are optional.
 type startConfig struct {
@@ -71,7 +69,7 @@ func checkLoopback(addr string) error {
 // otherwise self, the running executable.
 func autoStartExe(installRoot, self string) string {
 	if installRoot != "" {
-		launcher := filepath.Join(installRoot, launcherName)
+		launcher := filepath.Join(installRoot, update.LauncherName)
 		if _, err := os.Stat(launcher); err == nil {
 			return launcher
 		}
@@ -79,8 +77,19 @@ func autoStartExe(installRoot, self string) string {
 	return self
 }
 
+// newUpdater is the updater for the install root, with the key and manifest URL built in. It is
+// off unless self, the running executable, is in one of installRoot's app-* folders.
+func newUpdater(installRoot, self string) *update.Updater {
+	return update.New(update.Config{
+		Root:        installRoot,
+		Current:     self,
+		ManifestURL: update.DefaultManifestURL,
+		PublicKey:   update.PublicKey(),
+	})
+}
+
 // newHost builds the host for c: the platform's spooler, start at sign-in through the launcher,
-// and emit for the events. It does not start the bridge.
+// updates, and emit for the events. It does not start the bridge.
 func newHost(c startConfig, emit func([]byte)) (*host.Host, error) {
 	spooler, drivers, err := newSpooler(c.DataDir)
 	if err != nil {
@@ -100,6 +109,7 @@ func newHost(c startConfig, emit func([]byte)) (*host.Host, error) {
 		Drivers:   drivers,
 		Emit:      emit,
 		AutoStart: autostart.Adapter{Exe: autoStartExe(c.InstallRoot, self)},
+		Updates:   newUpdater(c.InstallRoot, self),
 	})
 }
 

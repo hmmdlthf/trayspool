@@ -20,6 +20,7 @@ Future<void> _show(
   Core core, {
   String? startFailure,
   Future<bool> Function()? webView2Missing,
+  Future<void> Function()? quit,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -28,6 +29,7 @@ Future<void> _show(
           core: core,
           startFailure: startFailure,
           webView2Missing: webView2Missing,
+          quit: quit,
         ),
       ),
     ),
@@ -223,10 +225,109 @@ void main() {
       const UpdateEvent({'state': 'ready', 'version': '1.3.0', 'error': ''}),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Version 1.3.0 is ready to install.'), findsOneWidget);
+  });
+
+  testWidgets('Restart to update applies the update, then quits', (
+    tester,
+  ) async {
+    var quits = 0;
+    final core = FakeCore(
+      results: {
+        'status': _status(),
+        'autostart': false,
+        'update': {'state': 'ready', 'version': '1.3.0', 'error': ''},
+      },
+    );
+    await _show(tester, core, quit: () async => quits++);
+
+    expect(find.text('Check now'), findsNothing);
+    await tester.tap(find.text('Restart to update'));
+    await tester.pumpAndSettle();
+
+    expect(core.calls.map((c) => c.method), contains('applyUpdate'));
+    expect(quits, 1);
+  });
+
+  testWidgets('a failed Restart to update says why and does not quit', (
+    tester,
+  ) async {
+    var quits = 0;
+    final core = FakeCore(
+      results: {
+        'status': _status(),
+        'autostart': false,
+        'update': {'state': 'ready', 'version': '1.3.0', 'error': ''},
+      },
+    )..fail('applyUpdate', 'the TraySpool launcher is missing');
+    await _show(tester, core, quit: () async => quits++);
+
+    await tester.tap(find.text('Restart to update'));
+    await tester.pumpAndSettle();
+
     expect(
-      find.text('Version 1.3.0 is ready. It installs when TraySpool restarts.'),
+      find.text("Can't update: the TraySpool launcher is missing"),
       findsOneWidget,
     );
+    expect(quits, 0);
+  });
+
+  testWidgets('Restart to update shows only when an update is ready', (
+    tester,
+  ) async {
+    final core = FakeCore(
+      results: {
+        'status': _status(),
+        'autostart': false,
+        'update': {'state': 'idle', 'version': '', 'error': ''},
+      },
+    );
+    await _show(tester, core, quit: () async {});
+    expect(find.text('Restart to update'), findsNothing);
+
+    core.emit(
+      const UpdateEvent({'state': 'ready', 'version': '1.3.0', 'error': ''}),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Restart to update'), findsOneWidget);
+  });
+
+  testWidgets('Check now calls checkUpdate', (tester) async {
+    final core = FakeCore(
+      results: {
+        'status': _status(),
+        'autostart': false,
+        'update': {'state': 'idle', 'version': '', 'error': ''},
+      },
+    );
+    await _show(tester, core);
+
+    await tester.tap(find.text('Check now'));
+    await tester.pumpAndSettle();
+    expect(core.calls.map((c) => c.method), contains('checkUpdate'));
+  });
+
+  testWidgets('no Check now while updates are off or a check runs', (
+    tester,
+  ) async {
+    final core = FakeCore(
+      results: {
+        'status': _status(),
+        'autostart': false,
+        'update': {'state': 'off', 'version': '', 'error': ''},
+      },
+    );
+    await _show(tester, core);
+    expect(find.text('Check now'), findsNothing);
+
+    core.emit(
+      const UpdateEvent({'state': 'checking', 'version': '', 'error': ''}),
+    );
+    await tester.pumpAndSettle();
+    final button = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Check now'),
+    );
+    expect(button.onPressed, isNull);
   });
 
   testWidgets('a missing WebView2 Runtime shows a notice with the link', (

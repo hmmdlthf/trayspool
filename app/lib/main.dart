@@ -73,16 +73,18 @@ Future<void> main(List<String> argv) async {
   final html = HtmlRenderer(core: core, userDataDir: paths.webviewDir);
 
   final startFailure = await startCore();
+  final shell = TrayShell(stopCore: core.stop);
   runApp(
     TraySpoolApp(
       core: core,
       startFailure: startFailure,
       startCore: startCore,
       webView2Missing: Platform.isWindows ? html.runtimeMissing : null,
+      quit: shell.quit,
     ),
   );
   try {
-    await TrayShell(stopCore: core.stop).start(background: args.background);
+    await shell.start(background: args.background);
   } on Object catch (e) {
     // Without the tray the app must at least be visible, or it would run unseen.
     stderr.writeln('TraySpool: setting up the window and tray: $e');

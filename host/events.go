@@ -23,6 +23,12 @@ const (
 // updatePollInterval is how often the updater's state is checked for a change.
 var updatePollInterval = time.Second
 
+// The update schedule: the first check a minute after New, then one a day.
+var (
+	updateFirstCheck = time.Minute
+	updateEvery      = 24 * time.Hour
+)
+
 // What the site sees when an HTML render fails; the detail goes to the log.
 var (
 	errPageTooSlow   = errors.New("the page took too long to load")
@@ -322,4 +328,26 @@ func (h *Host) watchUpdates(last UpdateStatus) {
 
 func sameUpdate(a, b UpdateStatus) bool {
 	return a.State == b.State && a.Version == b.Version && a.Error == b.Error && a.CheckedAt.Equal(b.CheckedAt)
+}
+
+// scheduleUpdates runs an update check updateFirstCheck after New, then every updateEvery,
+// while updates are not off. Stop ends it and cancels a check that is running.
+func (h *Host) scheduleUpdates() {
+	defer h.loops.Done()
+	wait := updateFirstCheck
+	for {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-h.quit:
+			timer.Stop()
+			return
+		}
+		if h.c.Updates.Status().State != "off" {
+			if err := h.c.Updates.Check(h.updCtx); err != nil {
+				log.Printf("host: update check: %v", err)
+			}
+		}
+		wait = updateEvery
+	}
 }

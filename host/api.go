@@ -221,7 +221,7 @@ func (h *Host) call(method string, raw json.RawMessage) (any, error) {
 		if h.c.Updates == nil {
 			return nil, errors.New("updates are not available")
 		}
-		return nil, h.c.Updates.Check(context.Background())
+		return nil, h.c.Updates.Check(h.updCtx)
 	case "applyUpdate":
 		if h.c.Updates == nil {
 			return nil, errors.New("updates are not available")

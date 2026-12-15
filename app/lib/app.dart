@@ -21,6 +21,7 @@ class TraySpoolApp extends StatelessWidget {
     this.startCore,
     this.promptWindow,
     this.webView2Missing,
+    this.quit,
   });
 
   /// The core every page reads from and calls.
@@ -38,6 +39,9 @@ class TraySpoolApp extends StatelessWidget {
   /// Whether HTML printing's WebView2 Runtime is missing; Settings shows a notice when it is.
   final Future<bool> Function()? webView2Missing;
 
+  /// Quits the app; Settings' "Restart to update" calls it.
+  final Future<void> Function()? quit;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -52,6 +56,7 @@ class TraySpoolApp extends StatelessWidget {
         startFailure: startFailure,
         startCore: startCore,
         webView2Missing: webView2Missing,
+        quit: quit,
       ),
     );
   }
@@ -64,12 +69,14 @@ class HomeShell extends StatefulWidget {
     this.startFailure,
     this.startCore,
     this.webView2Missing,
+    this.quit,
   });
 
   final Core core;
   final String? startFailure;
   final StartCore? startCore;
   final Future<bool> Function()? webView2Missing;
+  final Future<void> Function()? quit;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -128,6 +135,7 @@ class _HomeShellState extends State<HomeShell> {
                 startFailure: _startFailure,
                 onStartAgain: widget.startCore == null ? null : _startAgain,
                 webView2Missing: widget.webView2Missing,
+                quit: widget.quit,
               ),
             },
           ),

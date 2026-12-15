@@ -18,6 +18,7 @@ import (
 	"github.com/hmmdlthf/trayspool/history"
 	"github.com/hmmdlthf/trayspool/job"
 	"github.com/hmmdlthf/trayspool/store"
+	"github.com/hmmdlthf/trayspool/update"
 )
 
 const (
@@ -58,13 +59,9 @@ type Updates interface {
 	Apply() error
 }
 
-// UpdateStatus is the updater's state: off, idle, checking, downloading, ready or error.
-type UpdateStatus struct {
-	State     string    `json:"state"`
-	Version   string    `json:"version"`
-	Error     string    `json:"error"`
-	CheckedAt time.Time `json:"checkedAt"`
-}
+// UpdateStatus is the updater's state: off, idle, checking, downloading, ready or error. It is
+// defined in package update, which the small launcher uses without the rest of the host.
+type UpdateStatus = update.Status
 
 // Host owns the bridge, the history and the event channel to the UI.
 type Host struct {
@@ -74,7 +71,10 @@ type Host struct {
 	events   chan []byte   // to the emitter goroutine
 	quit     chan struct{} // closed by Stop
 	quitOnce sync.Once
-	loops    sync.WaitGroup // the emitter and the update watcher
+	loops    sync.WaitGroup // the emitter, the update watcher and the update schedule
+	// updCtx is passed to every update check; Stop cancels it.
+	updCtx    context.Context
+	updCancel context.CancelFunc
 
 	nextID  atomic.Int64
 	pmu     sync.Mutex
@@ -114,11 +114,13 @@ func New(c Config) (*Host, error) {
 		quit:    make(chan struct{}),
 		pending: map[int64]chan []byte{},
 	}
+	h.updCtx, h.updCancel = context.WithCancel(context.Background())
 	h.loops.Add(1)
 	go h.emitLoop()
 	if c.Updates != nil {
-		h.loops.Add(1)
+		h.loops.Add(2)
 		go h.watchUpdates(c.Updates.Status())
+		go h.scheduleUpdates()
 	}
 	return h, nil
 }
@@ -252,8 +254,8 @@ func startErrorText(err error) string {
 	return "TraySpool could not start: " + err.Error()
 }
 
-// Stop stops the bridge, waiting at most 10 s, and closes the event channel. A second Stop does
-// nothing.
+// Stop stops the bridge, waiting at most 10 s, cancels an update check and closes the event
+// channel. A second Stop does nothing.
 func (h *Host) Stop() {
 	h.startMu.Lock()
 	defer h.startMu.Unlock()
@@ -269,7 +271,10 @@ func (h *Host) Stop() {
 			log.Printf("host: the bridge did not stop within %v", stopWait)
 		}
 	}
-	h.quitOnce.Do(func() { close(h.quit) })
+	h.quitOnce.Do(func() {
+		h.updCancel()
+		close(h.quit)
+	})
 	h.loops.Wait()
 }
 

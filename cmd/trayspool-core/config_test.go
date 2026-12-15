@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/hmmdlthf/trayspool/update"
 )
 
 func TestParseConfig(t *testing.T) {
@@ -61,12 +63,26 @@ func TestAutoStartExe(t *testing.T) {
 	if got := autoStartExe("", self); got != self {
 		t.Fatalf("no install root: got %q, want %q", got, self)
 	}
-	launcher := filepath.Join(root, launcherName)
+	launcher := filepath.Join(root, update.LauncherName)
 	if err := os.WriteFile(launcher, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if got := autoStartExe(root, self); got != launcher {
 		t.Fatalf("with launcher: got %q, want %q", got, launcher)
+	}
+}
+
+func TestUpdaterIsOffOutsideAnInstall(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "app-1.0.0", "trayspool.exe")
+	for name, c := range map[string]struct{ root, self string }{
+		"no install root":      {"", exe},
+		"exe outside app-*":    {root, "/opt/trayspool/trayspool"},
+		"no key in this build": {root, exe},
+	} {
+		if st := newUpdater(c.root, c.self).Status(); st.State != "off" {
+			t.Errorf("%s: status = %+v", name, st)
+		}
 	}
 }
 
@@ -93,6 +109,14 @@ func TestNewHostDevMode(t *testing.T) {
 	}
 	if status.Result.Version != "9.9.9" || len(status.Result.Addrs) != 1 {
 		t.Fatalf("status = %+v", status.Result)
+	}
+	var upd struct {
+		Result struct {
+			State string `json:"state"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(h.Call([]byte(`{"method":"update"}`)), &upd); err != nil || upd.Result.State != "off" {
+		t.Fatalf("update = %+v, %v", upd.Result, err)
 	}
 	var printers struct {
 		Result []struct {

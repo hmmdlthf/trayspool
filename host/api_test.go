@@ -245,3 +245,78 @@ func TestUpdateEventOnChange(t *testing.T) {
 		t.Fatalf("%d update events for one change", n)
 	}
 }
+
+// blockingUpdates' Check waits until its context ends.
+type blockingUpdates struct {
+	fakeUpdates
+	started chan struct{}
+	ended   chan error
+}
+
+func (u *blockingUpdates) Check(ctx context.Context) error {
+	u.fakeUpdates.Check(ctx)
+	u.started <- struct{}{}
+	<-ctx.Done()
+	u.ended <- ctx.Err()
+	return ctx.Err()
+}
+
+func TestStopCancelsCheckUpdate(t *testing.T) {
+	upd := &blockingUpdates{
+		fakeUpdates: fakeUpdates{st: UpdateStatus{State: "idle"}},
+		started:     make(chan struct{}, 1),
+		ended:       make(chan error, 1),
+	}
+	h, _, _ := newHost(t, func(c *Config) { c.Updates = upd })
+	go h.Call([]byte(`{"method":"checkUpdate"}`))
+	<-upd.started
+	stopped := make(chan struct{})
+	go func() { h.Stop(); close(stopped) }()
+	select {
+	case err := <-upd.ended:
+		if err == nil {
+			t.Fatal("Check ended without an error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not cancel the update check")
+	}
+	<-stopped
+}
+
+func TestUpdateSchedule(t *testing.T) {
+	oldFirst, oldEvery := updateFirstCheck, updateEvery
+	updateFirstCheck, updateEvery = 20*time.Millisecond, 30*time.Millisecond
+	t.Cleanup(func() { updateFirstCheck, updateEvery = oldFirst, oldEvery })
+
+	upd := &fakeUpdates{st: UpdateStatus{State: "idle"}}
+	h, _, _ := newHost(t, func(c *Config) { c.Updates = upd })
+	checks := func() int { upd.mu.Lock(); defer upd.mu.Unlock(); return upd.checked }
+	deadline := time.Now().Add(5 * time.Second)
+	for checks() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := checks(); n < 2 {
+		t.Fatalf("%d scheduled checks", n)
+	}
+	h.Stop()
+	n := checks()
+	time.Sleep(100 * time.Millisecond)
+	if checks() != n {
+		t.Fatal("checks went on after Stop")
+	}
+}
+
+func TestNoScheduledCheckWhileOff(t *testing.T) {
+	oldFirst, oldEvery := updateFirstCheck, updateEvery
+	updateFirstCheck, updateEvery = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { updateFirstCheck, updateEvery = oldFirst, oldEvery })
+
+	upd := &fakeUpdates{st: UpdateStatus{State: "off"}}
+	newHost(t, func(c *Config) { c.Updates = upd })
+	time.Sleep(50 * time.Millisecond)
+	upd.mu.Lock()
+	defer upd.mu.Unlock()
+	if upd.checked != 0 {
+		t.Fatalf("%d checks while updates are off", upd.checked)
+	}
+}

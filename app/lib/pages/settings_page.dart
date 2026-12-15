@@ -17,6 +17,7 @@ class SettingsPage extends StatefulWidget {
     this.startFailure,
     this.onStartAgain,
     this.webView2Missing,
+    this.quit,
   });
 
   final Core core;
@@ -32,6 +33,10 @@ class SettingsPage extends StatefulWidget {
   /// to get it.
   final Future<bool> Function()? webView2Missing;
 
+  /// Quits the app; "Restart to update" calls it once the update is switched on, and the
+  /// launcher then starts the new version.
+  final Future<void> Function()? quit;
+
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -42,6 +47,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool? _autostart;
   String? _autostartError;
   Map<String, dynamic>? _update;
+  String? _updateError;
+  bool _updating = false;
   bool _retrying = false;
   bool _noWebView2 = false;
   StreamSubscription<CoreEvent>? _events;
@@ -52,7 +59,12 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _events = _core.events.listen((e) {
-      if (e is UpdateEvent && mounted) setState(() => _update = e.status);
+      if (e is UpdateEvent && mounted) {
+        setState(() {
+          _update = e.status;
+          _updateError = null;
+        });
+      }
     });
     _loadStatus();
     _loadAutostart();
@@ -106,6 +118,41 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// "Check now": the state follows in update events; an error shows in the updates line.
+  Future<void> _checkUpdate() async {
+    setState(() {
+      _updating = true;
+      _updateError = null;
+    });
+    try {
+      await _core.call('checkUpdate');
+    } on CoreException {
+      // The updater's state says why, in the line itself.
+    }
+    await _loadUpdate();
+    if (mounted) setState(() => _updating = false);
+  }
+
+  /// "Restart to update": switch to the downloaded version, then quit; the launcher starts it.
+  Future<void> _applyUpdate() async {
+    setState(() {
+      _updating = true;
+      _updateError = null;
+    });
+    try {
+      await _core.call('applyUpdate');
+    } on CoreException catch (e) {
+      if (mounted) {
+        setState(() {
+          _updating = false;
+          _updateError = "Can't update: ${e.message}";
+        });
+      }
+      return;
+    }
+    await widget.quit?.call();
+  }
+
   Future<void> _setAutostart(bool on) async {
     final was = _autostart;
     setState(() {
@@ -142,6 +189,37 @@ class _SettingsPageState extends State<SettingsPage> {
     _loadUpdate();
     await _loadStatus();
     if (mounted) setState(() => _retrying = false);
+  }
+
+  /// The updates line, with "Check now", or "Restart to update" once an update is ready.
+  Widget _updateTile(Map<String, dynamic> u) {
+    final state = u['state'];
+    final Widget? action;
+    if (state == 'ready' && widget.quit != null) {
+      action = FilledButton(
+        onPressed: _updating ? null : _applyUpdate,
+        child: const Text('Restart to update'),
+      );
+    } else if (state != 'off' && state != 'ready') {
+      final busy = _updating || state == 'checking' || state == 'downloading';
+      action = TextButton(
+        onPressed: busy ? null : _checkUpdate,
+        child: const Text('Check now'),
+      );
+    } else {
+      action = null;
+    }
+    return ListTile(
+      title: const Text('Updates'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(updateLine(u)),
+          if (_updateError != null) Text(_updateError!),
+        ],
+      ),
+      trailing: action,
+    );
   }
 
   @override
@@ -229,11 +307,7 @@ class _SettingsPageState extends State<SettingsPage> {
           value: _autostart ?? false,
           onChanged: _autostart == null ? null : _setAutostart,
         ),
-        if (_update != null)
-          ListTile(
-            title: const Text('Updates'),
-            subtitle: Text(updateLine(_update!)),
-          ),
+        if (_update != null) _updateTile(_update!),
       ],
     );
   }
@@ -247,8 +321,7 @@ String updateLine(Map<String, dynamic> u) {
     'off' => 'Updates are off',
     'checking' => 'Checking for updates…',
     'downloading' => 'Downloading version $version…',
-    'ready' =>
-      'Version $version is ready. It installs when TraySpool restarts.',
+    'ready' => 'Version $version is ready to install.',
     'error' => "Can't check for updates: $error",
     _ => 'TraySpool is up to date',
   };
