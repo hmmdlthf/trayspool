@@ -1,8 +1,13 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -321,4 +326,115 @@ func TestRememberedIDsExpireAndAreCapped(t *testing.T) {
 	if ok {
 		t.Fatal("id older than 24h is still remembered")
 	}
+}
+
+func TestNotificationsOfOneJobStayInOrder(t *testing.T) {
+	rec := newRecorder()
+	entered, gate := make(chan struct{}), make(chan struct{})
+	aRunning, releaseA := make(chan struct{}), make(chan struct{})
+	notify := func(origin string, s protocol.JobStatus) {
+		if s.ID == "B" && s.State == protocol.StateQueued {
+			close(entered)
+			<-gate // a slow consumer of B's queued notification
+		}
+		rec.notify(origin, s)
+	}
+	q, err := New(t.TempDir(), func(ctx context.Context, j Job) error {
+		if j.Msg.ID == "A" {
+			close(aRunning)
+			<-releaseA
+		}
+		return nil
+	}, notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	q.Submit("o", msg("A"))
+	<-aRunning
+	go q.Submit("o", msg("B"))
+	<-entered
+	close(releaseA) // the worker now takes B while B's queued notification is still in flight
+	// Give the worker the chance to run B; the order must hold either way.
+	deadline := time.After(50 * time.Millisecond)
+	<-deadline
+	close(gate)
+
+	var got []string
+	for len(got) < 3 {
+		s := rec.next(t)
+		if s.ID == "B" {
+			got = append(got, s.State)
+		}
+	}
+	want := []string{protocol.StateQueued, protocol.StatePrinting, protocol.StateDone}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("B notifications = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestFinishLogsPersistenceError(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	dir := t.TempDir()
+	rec := newRecorder()
+	q, err := New(dir, func(ctx context.Context, j Job) error { return nil }, rec.notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory in the way makes the atomic write of remembered.json fail.
+	if err := os.Mkdir(filepath.Join(dir, seenFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	q.Submit("https://a.example", msg("7"))
+	s := rec.until(t, "7", protocol.StateDone) // the job is not failed by it
+	if s.Error != "" {
+		t.Fatalf("job error = %q", s.Error)
+	}
+	if out := buf.String(); !strings.Contains(out, "https://a.example") || !strings.Contains(out, "7") {
+		t.Fatalf("log = %q, want origin and id", out)
+	}
+}
+
+func TestCorruptFilesAreSetAsideOnStartup(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	dir := t.TempDir()
+	q0, _ := New(dir, func(ctx context.Context, j Job) error { return nil }, func(string, protocol.JobStatus) {})
+	q0.Submit("o", msg("good"))
+	q0.Submit("o", msg("cut"))
+	cut := q0.jobPath("o", "cut")
+	if err := os.WriteFile(cut, []byte(`{"origin":"o","ms`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, seenFile), []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := newRecorder()
+	q, err := New(dir, func(ctx context.Context, j Job) error { return nil }, rec.notify)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, f := range []string{cut + ".bad", filepath.Join(dir, seenFile) + ".bad"} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("missing %s: %v", f, err)
+		}
+	}
+	if !strings.Contains(buf.String(), ".bad") && buf.Len() == 0 {
+		t.Fatal("nothing logged")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.Start(ctx)
+	rec.until(t, "good", protocol.StateDone)
 }

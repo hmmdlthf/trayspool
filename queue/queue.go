@@ -9,7 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -55,10 +55,17 @@ type Queue struct {
 	now    func() time.Time
 	wake   chan struct{}
 
-	mu      sync.Mutex
-	active  map[string]*Job     // queued or printing, by key
-	pending []*Job              // queued, in run order
-	seen    map[string][]seenID // finished ids per origin, oldest first
+	mu       sync.Mutex
+	active   map[string]*Job     // queued or printing, by key
+	pending  []*Job              // queued, in run order
+	seen     map[string][]seenID // finished ids per origin, oldest first
+	outbox   []event             // notifications not yet delivered, in order
+	draining bool                // a goroutine is delivering the outbox
+}
+
+type event struct {
+	origin string
+	s      protocol.JobStatus
 }
 
 // New opens the queue in dir, creating it if needed. Jobs whose files remain (queued, or printing
@@ -78,11 +85,13 @@ func New(dir string, run Runner, notify func(origin string, s protocol.JobStatus
 		seen:   map[string][]seenID{},
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, seenFile)); err == nil {
-		if err := json.Unmarshal(b, &q.seen); err != nil {
-			return nil, fmt.Errorf("queue: %s: %w", seenFile, err)
+		if err := json.Unmarshal(b, &q.seen); err != nil || q.seen == nil {
+			q.seen = map[string][]seenID{} // unreadable: start with an empty list
+			setAside(filepath.Join(dir, seenFile), err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		q.seen = map[string][]seenID{}
+		setAside(filepath.Join(dir, seenFile), err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -94,13 +103,15 @@ func New(dir string, run Runner, notify func(origin string, s protocol.JobStatus
 		if e.IsDir() || name == seenFile || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return nil, err
-		}
+		path := filepath.Join(dir, name)
 		j := new(Job)
-		if err := json.Unmarshal(b, j); err != nil {
-			return nil, fmt.Errorf("queue: %s: %w", name, err)
+		b, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(b, j)
+		}
+		if err != nil {
+			setAside(path, err)
+			continue
 		}
 		j.State = protocol.StateQueued
 		j.Error = ""
@@ -139,10 +150,11 @@ func (q *Queue) Submit(origin string, m protocol.Print) (protocol.JobStatus, err
 	}
 	q.active[key(origin, m.ID)] = j
 	q.pending = append(q.pending, j)
+	q.outbox = append(q.outbox, event{origin, status(j)})
 	s := status(j)
 	q.mu.Unlock()
 
-	q.notify(origin, s)
+	q.drain()
 	select {
 	case q.wake <- struct{}{}:
 	default:
@@ -196,9 +208,8 @@ func (q *Queue) Start(ctx context.Context) {
 			q.pending = q.pending[1:]
 			j.State = protocol.StatePrinting
 		}
-		var s protocol.JobStatus
 		if j != nil {
-			s = status(j)
+			q.outbox = append(q.outbox, event{j.Origin, status(j)})
 		}
 		q.mu.Unlock()
 
@@ -213,7 +224,7 @@ func (q *Queue) Start(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		q.notify(j.Origin, s)
+		q.drain()
 
 		err := q.run(ctx, *j)
 		if err != nil && ctx.Err() != nil {
@@ -232,13 +243,47 @@ func (q *Queue) finish(j *Job, runErr error) {
 	}
 	// Remember the id before deleting the file, so a crash in between re-prints at worst.
 	q.rememberLocked(j.Origin, *j, j.State)
-	remErr := writeFileAtomic(filepath.Join(q.dir, seenFile), q.seen)
-	os.Remove(q.jobPath(j.Origin, j.Msg.ID))
+	if err := writeFileAtomic(filepath.Join(q.dir, seenFile), q.seen); err != nil {
+		// The id is still remembered in memory; only a restart could forget it.
+		log.Printf("queue: saving remembered ids after job %q from %q: %v", j.Msg.ID, j.Origin, err)
+	}
+	if err := os.Remove(q.jobPath(j.Origin, j.Msg.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("queue: removing finished job %q from %q (it may print again after a restart): %v", j.Msg.ID, j.Origin, err)
+	}
 	delete(q.active, key(j.Origin, j.Msg.ID))
-	s := status(j)
+	q.outbox = append(q.outbox, event{j.Origin, status(j)})
 	q.mu.Unlock()
-	_ = remErr // the id is still remembered in memory; only a restart could forget it
-	q.notify(j.Origin, s)
+	q.drain()
+}
+
+// drain delivers queued notifications in order, one goroutine at a time, never holding q.mu while
+// calling notify. A caller that finds another goroutine draining leaves its events to it.
+func (q *Queue) drain() {
+	q.mu.Lock()
+	if q.draining {
+		q.mu.Unlock()
+		return
+	}
+	q.draining = true
+	for len(q.outbox) > 0 {
+		e := q.outbox[0]
+		q.outbox = q.outbox[1:]
+		q.mu.Unlock()
+		q.notify(e.origin, e.s)
+		q.mu.Lock()
+	}
+	q.draining = false
+	q.mu.Unlock()
+}
+
+// setAside renames an unreadable file to <name>.bad and logs it, so startup can go on.
+func setAside(path string, cause error) {
+	bad := path + ".bad"
+	if err := os.Rename(path, bad); err != nil {
+		log.Printf("queue: %s is unreadable (%v) and could not be set aside: %v", path, cause, err)
+		return
+	}
+	log.Printf("queue: %s is unreadable (%v); moved to %s", path, cause, bad)
 }
 
 // writeFileAtomic writes v as JSON to path through a temp file and a rename.
@@ -252,6 +297,9 @@ func writeFileAtomic(path string, v any) error {
 		return err
 	}
 	_, werr := tmp.Write(b)
+	if werr == nil {
+		werr = tmp.Sync()
+	}
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
 	}
