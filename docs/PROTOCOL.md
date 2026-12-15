@@ -1,4 +1,4 @@
-# Print bridge protocol
+# TraySpool protocol
 
 The bridge is a desktop app that prints for websites. A page in the browser talks to it over a
 WebSocket on the same computer. This page is everything you need to print a receipt.
@@ -339,11 +339,11 @@ ws.onclose = (e) => { /* 1008: the site was blocked; 1009: a message was over 10
 
 ## Running without a printer
 
-`go run ./cmd/printbridge-dev -data ./data -out ./out -printers "Receipt58,Office" -receipt "Receipt58=58" -role "receipt=Receipt58" -allow "http://localhost:8080"`
+`go run ./cmd/trayspool-dev -data ./data -out ./out -printers "Receipt58,Office" -receipt "Receipt58=58" -role "receipt=Receipt58" -allow "http://localhost:8080"`
 starts the bridge with a fake spooler that writes every job to `./out` instead of printing:
 `<n>-<printer>.bin` for ESC/POS to a receipt printer, `.png` for an image or a receipt to an office
 printer, `.pdf` for a PDF. There is no prompt: the origins given to `-allow` are stored as allowed
 in the `-data` directory, and stay allowed on later runs, with or without `-allow`, until that
 directory is deleted. Every other site is refused. `-receipt` must name printers listed in
-`-printers`. `go run ./cmd/printbridge-dev/client -origin http://localhost:8080 message.json`
+`-printers`. `go run ./cmd/trayspool-dev/client -origin http://localhost:8080 message.json`
 sends a `print` message from a file and prints the statuses.

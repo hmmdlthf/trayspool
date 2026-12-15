@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hmmdlthf/printbridge/receipt"
+	"github.com/hmmdlthf/trayspool/receipt"
 )
 
 const rollDots = 576

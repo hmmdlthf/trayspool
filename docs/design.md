@@ -1,6 +1,6 @@
-# Print bridge: silent printing from any website (design)
+# TraySpool: silent printing from any website (design)
 
-Status: design, 15 Dec 2026. Not built. The working name is "the bridge"; the product name is still to be chosen.
+Status: design, 15 Dec 2026. Core implemented in Go; product name chosen: **TraySpool** (`trayspool`).
 
 ## 1. What it is and why
 
@@ -166,7 +166,7 @@ printers once in the bridge, so a site does not need to know printer names. (My 
 
 ### 5.7 Delivery (decided 15 Dec 2026)
 
-- New public GitHub repo for the bridge (name to be chosen), with the protocol guide and the JS client.
+- New public GitHub repo `hmmdlthf/trayspool`, with the protocol guide and the JS client.
 - **First release: Windows 10/11 only**, local route and server route, receipt documents, gopos receipts
   printing silently. macOS and Linux follow.
 - **Install by a setup script.** The user runs one PowerShell script (one admin prompt). It makes a
@@ -235,5 +235,5 @@ printers once in the bridge, so a site does not need to know printer names. (My 
 
 ## 8. Still open
 
-- The product name (also sets the app id and installer names).
+- The product name: **TraySpool** (`trayspool`).
 - Code-signing certificate: when, and under whose name.

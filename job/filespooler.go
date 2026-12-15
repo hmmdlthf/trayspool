@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hmmdlthf/printbridge/protocol"
+	"github.com/hmmdlthf/trayspool/protocol"
 )
 
 // FileSpooler is a Spooler for development: it lists Names as printers and writes every print

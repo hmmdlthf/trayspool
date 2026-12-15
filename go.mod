@@ -1,4 +1,4 @@
-module github.com/hmmdlthf/printbridge
+module github.com/hmmdlthf/trayspool
 
 go 1.26.0
 

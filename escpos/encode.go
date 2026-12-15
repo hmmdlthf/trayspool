@@ -4,7 +4,7 @@ package escpos
 import (
 	"image"
 
-	"github.com/hmmdlthf/printbridge/render"
+	"github.com/hmmdlthf/trayspool/render"
 )
 
 const bandRows = 256 // most rows sent in one raster command

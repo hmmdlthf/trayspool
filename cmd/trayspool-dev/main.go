@@ -1,4 +1,4 @@
-// Command printbridge-dev runs the bridge headless for development: it prints to files, and only
+// Command trayspool-dev runs the bridge headless for development: it prints to files, and only
 // allowed origins can connect. -allow stores origins as allowed in -data, so they stay allowed on
 // later runs with the same -data.
 package main
@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 
-	printbridge "github.com/hmmdlthf/printbridge"
-	"github.com/hmmdlthf/printbridge/job"
-	"github.com/hmmdlthf/printbridge/protocol"
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool"
+	"github.com/hmmdlthf/trayspool/job"
+	"github.com/hmmdlthf/trayspool/protocol"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 // refuseAll is the Approver of the dev runner: there is no prompt, so a site that is not allowed
@@ -49,7 +49,7 @@ func main() {
 }
 
 func run(data, out, printers, receipt, roles, allow string) error {
-	b, err := printbridge.New(printbridge.Config{
+	b, err := trayspool.New(trayspool.Config{
 		DataDir:  data,
 		Spooler:  &job.FileSpooler{Dir: out, Names: split(printers)},
 		Approver: refuseAll{},
@@ -86,7 +86,7 @@ func run(data, out, printers, receipt, roles, allow string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	log.Printf("printbridge-dev: ws://%s, writing jobs to %s", printbridge.PlainAddr, out)
+	log.Printf("trayspool-dev: ws://%s, writing jobs to %s", trayspool.PlainAddr, out)
 	if err := b.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}

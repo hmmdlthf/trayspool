@@ -5,7 +5,7 @@ import (
 	"image"
 	"testing"
 
-	"github.com/hmmdlthf/printbridge/render"
+	"github.com/hmmdlthf/trayspool/render"
 )
 
 func page(w, h int) render.Page {

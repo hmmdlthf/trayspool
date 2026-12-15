@@ -1,4 +1,4 @@
-package printbridge
+package trayspool
 
 import (
 	"bytes"
@@ -25,12 +25,12 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/hmmdlthf/printbridge/job"
-	"github.com/hmmdlthf/printbridge/protocol"
-	"github.com/hmmdlthf/printbridge/queue"
-	"github.com/hmmdlthf/printbridge/receipt"
-	"github.com/hmmdlthf/printbridge/render"
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool/job"
+	"github.com/hmmdlthf/trayspool/protocol"
+	"github.com/hmmdlthf/trayspool/queue"
+	"github.com/hmmdlthf/trayspool/receipt"
+	"github.com/hmmdlthf/trayspool/render"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 const allowedOrigin = "http://localhost:8080"

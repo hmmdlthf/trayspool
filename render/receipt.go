@@ -14,7 +14,7 @@ import (
 	"github.com/boombuler/barcode"
 	"github.com/boombuler/barcode/code128"
 	"github.com/boombuler/barcode/ean"
-	"github.com/hmmdlthf/printbridge/receipt"
+	"github.com/hmmdlthf/trayspool/receipt"
 	"github.com/skip2/go-qrcode"
 	xdraw "golang.org/x/image/draw"
 )

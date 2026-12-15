@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 func TestParseReceipts(t *testing.T) {

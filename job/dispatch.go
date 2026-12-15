@@ -12,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hmmdlthf/printbridge/escpos"
-	"github.com/hmmdlthf/printbridge/protocol"
-	"github.com/hmmdlthf/printbridge/queue"
-	"github.com/hmmdlthf/printbridge/receipt"
-	"github.com/hmmdlthf/printbridge/render"
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool/escpos"
+	"github.com/hmmdlthf/trayspool/protocol"
+	"github.com/hmmdlthf/trayspool/queue"
+	"github.com/hmmdlthf/trayspool/receipt"
+	"github.com/hmmdlthf/trayspool/render"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 // officeRollMM is the width a receipt is drawn at for a printer that is not a receipt printer.
@@ -92,7 +92,7 @@ func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
 	if err != nil {
 		return err
 	}
-	doc := "printbridge " + j.Origin + " " + m.ID
+	doc := "trayspool " + j.Origin + " " + m.ID
 	copies := max(m.Options.Copies, 1)
 
 	switch m.Kind {

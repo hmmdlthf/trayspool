@@ -5,7 +5,7 @@ import (
 	"image"
 	"sync"
 
-	"github.com/hmmdlthf/printbridge/protocol"
+	"github.com/hmmdlthf/trayspool/protocol"
 )
 
 // FakeCall is one call recorded by a FakeSpooler.

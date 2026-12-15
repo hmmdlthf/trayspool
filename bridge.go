@@ -1,6 +1,6 @@
-// Package printbridge assembles the print bridge: the settings store, the job queue, the
+// Package trayspool assembles TraySpool: the settings store, the job queue, the
 // dispatcher and the loopback WebSocket route, behind interfaces the host application supplies.
-package printbridge
+package trayspool
 
 import (
 	"context"
@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hmmdlthf/printbridge/job"
-	"github.com/hmmdlthf/printbridge/protocol"
-	"github.com/hmmdlthf/printbridge/queue"
-	"github.com/hmmdlthf/printbridge/render"
-	"github.com/hmmdlthf/printbridge/server"
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool/job"
+	"github.com/hmmdlthf/trayspool/protocol"
+	"github.com/hmmdlthf/trayspool/queue"
+	"github.com/hmmdlthf/trayspool/render"
+	"github.com/hmmdlthf/trayspool/server"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 // The route listens on the loopback address only, never on 0.0.0.0.
@@ -56,13 +56,13 @@ type Bridge struct {
 // New opens the settings and the queue in c.DataDir and wires the parts together.
 func New(c Config) (*Bridge, error) {
 	if c.DataDir == "" || c.Spooler == nil {
-		return nil, errors.New("printbridge: DataDir and Spooler are required")
+		return nil, errors.New("trayspool: DataDir and Spooler are required")
 	}
 	var tlsConf *tls.Config
 	if c.CertFile != "" || c.KeyFile != "" {
 		cert, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
 		if err != nil {
-			return nil, fmt.Errorf("printbridge: certificate: %w", err)
+			return nil, fmt.Errorf("trayspool: certificate: %w", err)
 		}
 		tlsConf = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
@@ -107,7 +107,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 	b.ran = true
 	b.mu.Unlock()
 	if ran {
-		return errors.New("printbridge: Run was already called")
+		return errors.New("trayspool: Run was already called")
 	}
 	plain, err := net.Listen("tcp", PlainAddr)
 	if err != nil {
@@ -140,7 +140,7 @@ func (b *Bridge) Run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			if err := s.Serve(tl); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Printf("printbridge: serving %s: %v", tl.Addr(), err)
+				log.Printf("trayspool: serving %s: %v", tl.Addr(), err)
 			}
 		}()
 	}

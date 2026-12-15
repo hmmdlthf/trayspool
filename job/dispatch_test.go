@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hmmdlthf/printbridge/protocol"
-	"github.com/hmmdlthf/printbridge/queue"
-	"github.com/hmmdlthf/printbridge/render"
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool/protocol"
+	"github.com/hmmdlthf/trayspool/queue"
+	"github.com/hmmdlthf/trayspool/render"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 const receiptJSON = `{"version":"1","rollMM":80,"marginMM":2,"copies":1,"blocks":[{"type":"text","text":"Hello","align":"left","size":1}]}`
@@ -77,7 +77,7 @@ func TestReceiptOnThermalIsRaw(t *testing.T) {
 	if !bytes.HasPrefix(calls[0].Bytes, want) {
 		t.Errorf("starts % X, want % X", calls[0].Bytes[:8], want)
 	}
-	if calls[0].Doc != "printbridge https://shop.example j1" {
+	if calls[0].Doc != "trayspool https://shop.example j1" {
 		t.Errorf("doc = %q", calls[0].Doc)
 	}
 }

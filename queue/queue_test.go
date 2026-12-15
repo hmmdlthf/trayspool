@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hmmdlthf/printbridge/protocol"
+	"github.com/hmmdlthf/trayspool/protocol"
 )
 
 type recorder struct {

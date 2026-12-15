@@ -1,5 +1,5 @@
 // Command client sends one print message from a file to a running bridge and prints the answers
-// until the job is done or failed. It is the manual-check client for printbridge-dev.
+// until the job is done or failed. It is the manual-check client for trayspool-dev.
 package main
 
 import (

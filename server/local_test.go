@@ -20,10 +20,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/hmmdlthf/printbridge/job"
-	"github.com/hmmdlthf/printbridge/protocol"
-	"github.com/hmmdlthf/printbridge/queue"
-	"github.com/hmmdlthf/printbridge/store"
+	"github.com/hmmdlthf/trayspool/job"
+	"github.com/hmmdlthf/trayspool/protocol"
+	"github.com/hmmdlthf/trayspool/queue"
+	"github.com/hmmdlthf/trayspool/store"
 )
 
 const site = "https://shop.example"

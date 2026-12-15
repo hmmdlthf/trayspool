@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hmmdlthf/printbridge/protocol"
+	"github.com/hmmdlthf/trayspool/protocol"
 )
 
 func names(t *testing.T, dir string) []string {
