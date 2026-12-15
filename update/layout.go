@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,7 +17,7 @@ import (
 //	<root>\current                "app-<version>": the version to start
 //	<root>\app-<version>\         one folder per version, holding trayspool.exe
 //	<root>\app-<version>.tmp\     a version being extracted
-//	<root>\download\<version>.zip a downloaded update
+//	<root>\download\<version>.zip a download, removed once it is installed
 const (
 	LauncherName = "trayspool-launch.exe"
 	AppExeName   = "trayspool.exe"
@@ -63,35 +64,44 @@ func ReadCurrent(root string) (string, error) {
 	return best, nil
 }
 
-// Cleanup removes from root every version folder but keep, every .tmp folder and every
-// download. What can't be removed, such as a file still in use, is left for the next time.
-// A keep that is not a version folder name removes no version.
+// Cleanup removes from root the version folders older than keep. It never touches keep, a
+// newer version, a .tmp folder or the downloads, which a running updater may be writing. What
+// can't be removed, such as a file still in use, is left for the next time. A keep that is not
+// a version folder name removes nothing.
 func Cleanup(root, keep string) {
+	km := appDirRe.FindStringSubmatch(keep)
+	if km == nil {
+		return
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
-	keepValid := appDirRe.MatchString(keep)
 	for _, e := range entries {
-		name := e.Name()
-		if !e.IsDir() {
+		m := appDirRe.FindStringSubmatch(e.Name())
+		if m == nil || !e.IsDir() || !newer(km[1], m[1]) {
 			continue
 		}
-		switch {
-		case strings.HasPrefix(name, "app-") && strings.HasSuffix(name, ".tmp"):
-		case appDirRe.MatchString(name) && keepValid && name != keep:
-		default:
-			continue
-		}
-		os.RemoveAll(filepath.Join(root, name))
+		os.RemoveAll(filepath.Join(root, e.Name()))
 	}
-	downloads, err := os.ReadDir(filepath.Join(root, downloadDir))
+}
+
+// Launch is the launcher: it starts the current version's trayspool.exe with args through
+// start. Only after an update (--after-update) does it call wait, for the old version to quit,
+// and then Cleanup; any other launch may run while TraySpool runs and is updating itself.
+func Launch(root string, args []string, start func(name string, args ...string) error, wait func()) error {
+	current, err := ReadCurrent(root)
 	if err != nil {
-		return
+		return err
 	}
-	for _, d := range downloads {
-		os.RemoveAll(filepath.Join(root, downloadDir, d.Name()))
+	if err := start(AppExe(root, current), args...); err != nil {
+		return err
 	}
+	if slices.Contains(args, "--after-update") {
+		wait()
+		Cleanup(root, current)
+	}
+	return nil
 }
 
 // newer reports whether version a is newer than b; both are "X.Y.Z".

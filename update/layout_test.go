@@ -3,7 +3,9 @@ package update
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -54,40 +56,107 @@ func TestReadCurrentFallback(t *testing.T) {
 	})
 }
 
-func TestCleanupKeepsCurrent(t *testing.T) {
-	root := t.TempDir()
-	app(t, root, "app-1.0.0")
-	app(t, root, "app-1.1.0")
-	app(t, root, "app-1.2.0")
-	app(t, root, "app-1.3.0.tmp")
-	writeFile(t, filepath.Join(root, "download", "1.1.0.zip"), "zip")
-	writeFile(t, filepath.Join(root, "download", "1.2.0.zip"), "zip")
-	writeFile(t, filepath.Join(root, "current"), "app-1.1.0")
-	writeFile(t, filepath.Join(root, LauncherName), "launcher")
-	writeFile(t, filepath.Join(root, "trayspool-cert.exe"), "cert")
-	writeFile(t, filepath.Join(root, "notes", "a.txt"), "")
-
-	Cleanup(root, "app-1.1.0")
-
+// files lists the files under root, relative and sorted.
+func files(t *testing.T, root string) []string {
+	t.Helper()
 	var left []string
 	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if !d.IsDir() {
+		if err == nil && !d.IsDir() {
 			rel, _ := filepath.Rel(root, p)
 			left = append(left, filepath.ToSlash(rel))
 		}
 		return nil
 	})
 	sort.Strings(left)
-	want := []string{"app-1.1.0/trayspool.exe", "current", "notes/a.txt", "trayspool-cert.exe", LauncherName}
-	sort.Strings(want)
-	if len(left) != len(want) {
-		t.Fatalf("left %q, want %q", left, want)
-	}
-	for i := range want {
-		if left[i] != want[i] {
-			t.Fatalf("left %q, want %q", left, want)
+	return left
+}
+
+// installRoot is a root with versions 1.0.0 to 1.2.0, current 1.1.0, an extraction and a download
+// in progress.
+func installRoot(t *testing.T) string {
+	root := t.TempDir()
+	app(t, root, "app-1.0.0")
+	app(t, root, "app-1.1.0")
+	app(t, root, "app-1.2.0")
+	app(t, root, "app-1.3.0.tmp")
+	writeFile(t, filepath.Join(root, "download", "1.3.0.zip"), "zip")
+	writeFile(t, filepath.Join(root, "current"), "app-1.1.0")
+	writeFile(t, filepath.Join(root, LauncherName), "launcher")
+	writeFile(t, filepath.Join(root, "notes", "a.txt"), "")
+	return root
+}
+
+func TestCleanupKeepsCurrent(t *testing.T) {
+	root := installRoot(t)
+	before := files(t, root)
+
+	Cleanup(root, "app-1.1.0")
+
+	var want []string
+	for _, f := range before {
+		if !strings.HasPrefix(f, "app-1.0.0/") {
+			want = append(want, f)
 		}
 	}
+	if got := files(t, root); !slices.Equal(got, want) {
+		t.Fatalf("left %q, want %q", got, want)
+	}
+}
+
+func TestLaunch(t *testing.T) {
+	t.Run("plain launch never cleans", func(t *testing.T) {
+		root := installRoot(t)
+		before := files(t, root)
+		var started []string
+		waited := false
+		err := Launch(root, []string{"--background"}, func(name string, args ...string) error {
+			started = append([]string{name}, args...)
+			return nil
+		}, func() { waited = true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{AppExe(root, "app-1.1.0"), "--background"}; !slices.Equal(started, want) {
+			t.Fatalf("started %q, want %q", started, want)
+		}
+		if waited {
+			t.Fatal("waited without --after-update")
+		}
+		if got := files(t, root); !slices.Equal(got, before) {
+			t.Fatalf("a plain launch changed the root: %q, was %q", got, before)
+		}
+	})
+	t.Run("after an update it waits, then removes older versions", func(t *testing.T) {
+		root := installRoot(t)
+		waited := false
+		err := Launch(root, []string{"--after-update"}, func(string, ...string) error { return nil }, func() {
+			if _, err := os.Stat(filepath.Join(root, "app-1.0.0")); err != nil {
+				t.Error("cleaned before the wait")
+			}
+			waited = true
+		})
+		if err != nil || !waited {
+			t.Fatalf("err %v, waited %v", err, waited)
+		}
+		if _, err := os.Stat(filepath.Join(root, "app-1.0.0")); err == nil {
+			t.Fatal("the older version is still there")
+		}
+		for _, p := range []string{"app-1.1.0", "app-1.2.0", "app-1.3.0.tmp", "download/1.3.0.zip"} {
+			if _, err := os.Stat(filepath.Join(root, p)); err != nil {
+				t.Errorf("%s was removed", p)
+			}
+		}
+	})
+	t.Run("a failed start cleans nothing", func(t *testing.T) {
+		root := installRoot(t)
+		before := files(t, root)
+		if err := Launch(root, []string{"--after-update"}, func(string, ...string) error { return os.ErrPermission }, func() {}); err == nil {
+			t.Fatal("Launch succeeded")
+		}
+		if got := files(t, root); !slices.Equal(got, before) {
+			t.Fatalf("root changed: %q", got)
+		}
+	})
 }
 
 func TestCleanupWithoutKeepRemovesNoVersion(t *testing.T) {

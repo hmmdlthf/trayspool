@@ -195,8 +195,8 @@ func TestCheckDownloadsAndVerifies(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.root, "app-1.1.0.tmp")); err == nil {
 		t.Error("the .tmp folder is left behind")
 	}
-	if _, err := os.Stat(filepath.Join(f.root, "download", "1.1.0.zip")); err != nil {
-		t.Errorf("download: %v", err)
+	if _, err := os.Stat(filepath.Join(f.root, "download", "1.1.0.zip")); err == nil {
+		t.Error("the installed zip is left behind")
 	}
 	if got := readFile(t, filepath.Join(f.root, "current")); got != "app-"+running {
 		t.Errorf("Check changed current to %q", got)
@@ -602,5 +602,51 @@ func TestApplyRestoresCurrentWhenLaunchFails(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(f.root, "current")); got != "app-"+running {
 		t.Fatalf("current = %q", got)
+	}
+}
+
+func TestInstallRefusesIncompleteFolder(t *testing.T) {
+	for name, damage := range map[string]func(tmp string){
+		"missing file": func(tmp string) { os.Remove(filepath.Join(tmp, "trayspool_core.dll")) },
+		"wrong size": func(tmp string) {
+			os.WriteFile(filepath.Join(tmp, "data", "flutter_assets", "a.txt"), []byte("as"), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			afterExtract = damage
+			t.Cleanup(func() { afterExtract = nil })
+			f := newFixture(t)
+			f.publish(t, "1.1.0", goodZip(t))
+			u := f.updater(t)
+			if err := u.Check(context.Background()); err == nil {
+				t.Fatal("Check succeeded")
+			}
+			if st := u.Status(); st.State != "error" || st.Error != "the update could not be installed" {
+				t.Fatalf("status = %+v", st)
+			}
+			f.assertUntouched(t, "1.1.0")
+		})
+	}
+}
+
+func TestApplyWaitsForCheck(t *testing.T) {
+	f := newFixture(t)
+	f.publish(t, "1.1.0", goodZip(t))
+	u := f.updater(t)
+	u.start = func(string, ...string) error { return nil }
+	if err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	u.checking.Lock() // a check in progress
+	err := u.Apply()
+	u.checking.Unlock()
+	if err == nil || err.Error() != "an update is already in progress" {
+		t.Fatalf("Apply during a check = %v", err)
+	}
+	if got := readFile(t, filepath.Join(f.root, "current")); got != "app-"+running {
+		t.Fatalf("current = %q", got)
+	}
+	if err := u.Apply(); err != nil {
+		t.Fatal(err)
 	}
 }

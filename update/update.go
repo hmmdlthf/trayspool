@@ -324,8 +324,10 @@ func (u *Updater) check(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := u.install(zipPath, m.Version); err != nil {
-		os.Remove(zipPath)
+	err = u.install(ctx, zipPath, m.Version)
+	// The zip is not needed once installed, nor after a failed install.
+	os.Remove(zipPath)
+	if err != nil {
 		return "", err
 	}
 	return m.Version, nil
@@ -419,9 +421,13 @@ func (u *Updater) download(ctx context.Context, m Manifest) (_ string, err error
 	return path, nil
 }
 
-// install extracts the app folder of the zip at zipPath into <Root>\app-<version>.tmp, then
-// renames it to app-<version>.
-func (u *Updater) install(zipPath, version string) error {
+// afterExtract, when set, runs on the .tmp folder once every file is written (tests).
+var afterExtract func(tmp string)
+
+// install extracts the app folder of the zip at zipPath into <Root>\app-<version>.tmp, checks
+// that every file is there with its size, then renames it to app-<version>. ctx stops it
+// between files.
+func (u *Updater) install(ctx context.Context, zipPath, version string) error {
 	const saveFailed = "the update could not be saved"
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -449,7 +455,11 @@ func (u *Updater) install(zipPath, version string) error {
 	}()
 
 	var total int64
+	var written []*zip.File
 	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return fail(saveFailed, err)
+		}
 		rel, ok := strings.CutPrefix(f.Name, prefix)
 		if !ok || rel == "" {
 			continue
@@ -469,9 +479,21 @@ func (u *Updater) install(zipPath, version string) error {
 		if err != nil {
 			return fail("the update could not be saved", err)
 		}
+		written = append(written, f)
 	}
 	if !isFile(filepath.Join(tmp, AppExeName)) {
 		return fail("the update is missing "+AppExeName, errors.New("no "+AppExeName))
+	}
+	if afterExtract != nil {
+		afterExtract(tmp)
+	}
+	// Only a complete folder may become a version: every file, with its size.
+	for _, f := range written {
+		rel := strings.TrimPrefix(f.Name, prefix)
+		fi, err := os.Lstat(filepath.Join(tmp, filepath.FromSlash(rel)))
+		if err != nil || !fi.Mode().IsRegular() || uint64(fi.Size()) != f.UncompressedSize64 {
+			return fail("the update could not be installed", fmt.Errorf("%s is missing or the wrong size: %v", rel, err))
+		}
 	}
 
 	final := filepath.Join(u.c.Root, name)
@@ -593,6 +615,11 @@ func (u *Updater) Apply() error {
 	if u.off() {
 		return errOff
 	}
+	// Not while a check is downloading or installing.
+	if !u.checking.TryLock() {
+		return errors.New("an update is already in progress")
+	}
+	defer u.checking.Unlock()
 	u.mu.Lock()
 	ready := u.ready
 	u.mu.Unlock()
