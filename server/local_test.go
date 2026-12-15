@@ -1,0 +1,396 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/hmmdlthf/printbridge/job"
+	"github.com/hmmdlthf/printbridge/protocol"
+	"github.com/hmmdlthf/printbridge/queue"
+	"github.com/hmmdlthf/printbridge/store"
+)
+
+const site = "https://shop.example"
+
+// fakeApprover answers with decision, or waits for release (or ctx) when block is set.
+type fakeApprover struct {
+	decision store.Decision
+	block    bool
+	release  chan struct{}
+	calls    atomic.Int32
+}
+
+func (a *fakeApprover) Ask(ctx context.Context, origin string) (store.Decision, error) {
+	a.calls.Add(1)
+	if a.block {
+		select {
+		case <-ctx.Done():
+			return store.Unknown, ctx.Err()
+		case <-a.release:
+		}
+	}
+	return a.decision, nil
+}
+
+type rig struct {
+	store   *store.Store
+	spooler *job.FakeSpooler
+	local   *Local
+	srv     *httptest.Server
+	url     string
+}
+
+func newRig(t *testing.T, ap Approver) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRolePrinter("receipt", "Till"); err != nil {
+		t.Fatal(err)
+	}
+	sp := &job.FakeSpooler{Names: []string{"Till"}}
+	d := &job.Dispatcher{Spooler: sp, Store: st}
+	l := &Local{Store: st, Printers: d.Printers, Approver: ap, BridgeVersion: "test"}
+	q, err := queue.New(filepath.Join(dir, "queue"), d.Run, l.Notify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Queue = q
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { q.Start(ctx); close(done) }()
+	srv := httptest.NewServer(l.Handler())
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+		cancel()
+		<-done
+	})
+	return &rig{store: st, spooler: sp, local: l, srv: srv, url: "ws" + strings.TrimPrefix(srv.URL, "http")}
+}
+
+func (r *rig) dial(t *testing.T, origin string) (*websocket.Conn, *http.Response, error) {
+	t.Helper()
+	h := http.Header{}
+	if origin != "" {
+		h.Set("Origin", origin)
+	}
+	c, resp, err := websocket.DefaultDialer.Dial(r.url, h)
+	if c != nil {
+		t.Cleanup(func() { c.Close() })
+	}
+	return c, resp, err
+}
+
+func (r *rig) connect(t *testing.T, origin string) *websocket.Conn {
+	t.Helper()
+	c, _, err := r.dial(t, origin)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	var h protocol.Hello
+	readJSON(t, c, &h)
+	if h.Type != protocol.TypeHello {
+		t.Fatalf("first message type = %q, want hello", h.Type)
+	}
+	return c
+}
+
+func readJSON(t *testing.T, c *websocket.Conn, v any) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := c.ReadJSON(v); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+}
+
+func expectRefused(t *testing.T, r *rig, origin string) {
+	t.Helper()
+	_, resp, err := r.dial(t, origin)
+	if err == nil {
+		t.Fatal("connection accepted, want refused")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("response = %v (err %v), want 403", resp, err)
+	}
+}
+
+func TestNoOriginRefused(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	expectRefused(t, r, "")
+	if ap.calls.Load() != 0 {
+		t.Fatal("approver asked for a request without an origin")
+	}
+}
+
+func TestUnparseableOriginRefused(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	expectRefused(t, r, "null")
+	if ap.calls.Load() != 0 {
+		t.Fatal("approver asked for an origin the store cannot parse")
+	}
+}
+
+func TestBlockedOriginRefused(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+	if err := r.store.SetSite(site, store.Blocked); err != nil {
+		t.Fatal(err)
+	}
+	expectRefused(t, r, site)
+	if ap.calls.Load() != 0 {
+		t.Fatal("approver asked about a blocked site")
+	}
+}
+
+func TestUnknownOriginAskedThenRemembered(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed}
+	r := newRig(t, ap)
+
+	c, _, err := r.dial(t, site)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	var h protocol.Hello
+	readJSON(t, c, &h)
+	if h.Type != protocol.TypeHello || h.Version != "1" || h.Bridge != "test" {
+		t.Fatalf("hello = %+v", h)
+	}
+	if got := r.store.Site(site).Decision; got != store.Allowed {
+		t.Fatalf("stored decision = %q, want allowed", got)
+	}
+
+	r.connect(t, site+"/") // same origin, different spelling
+	if n := ap.calls.Load(); n != 1 {
+		t.Fatalf("approver called %d times, want 1", n)
+	}
+}
+
+func TestUnknownOriginBlockedIsRemembered(t *testing.T) {
+	ap := &fakeApprover{decision: store.Blocked}
+	r := newRig(t, ap)
+	expectRefused(t, r, site)
+	expectRefused(t, r, site)
+	if n := ap.calls.Load(); n != 1 {
+		t.Fatalf("approver called %d times, want 1", n)
+	}
+	if got := r.store.Site(site).Decision; got != store.Blocked {
+		t.Fatalf("stored decision = %q, want blocked", got)
+	}
+}
+
+func TestAskTimeoutNotRemembered(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed, block: true, release: make(chan struct{})}
+	r := newRig(t, ap)
+	r.local.AskTimeout = 50 * time.Millisecond
+	expectRefused(t, r, site)
+	if got := r.store.Site(site).Decision; got != store.Unknown {
+		t.Fatalf("stored decision = %q, want unknown", got)
+	}
+}
+
+func TestConcurrentConnectionsShareOneAsk(t *testing.T) {
+	ap := &fakeApprover{decision: store.Allowed, block: true, release: make(chan struct{})}
+	r := newRig(t, ap)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, _, err := websocket.DefaultDialer.Dial(r.url, http.Header{"Origin": {site}})
+			if err != nil {
+				errs <- err
+				return
+			}
+			c.Close()
+		}()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for ap.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // let the second connection arrive at the pending ask
+	close(ap.release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("dial: %v", err)
+	}
+	if n := ap.calls.Load(); n != 1 {
+		t.Fatalf("approver called %d times, want 1", n)
+	}
+}
+
+func allow(t *testing.T, r *rig) {
+	t.Helper()
+	if err := r.store.SetSite(site, store.Allowed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrintersList(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+	if err := c.WriteJSON(protocol.PrintersList{Type: protocol.TypePrintersList}); err != nil {
+		t.Fatal(err)
+	}
+	var p protocol.Printers
+	readJSON(t, c, &p)
+	if p.Type != protocol.TypePrinters || len(p.Printers) != 1 || p.Printers[0].Name != "Till" ||
+		len(p.Printers[0].Roles) != 1 || p.Printers[0].Roles[0] != "receipt" {
+		t.Fatalf("printers = %+v", p)
+	}
+}
+
+func printMsg(id string, data []byte) protocol.Print {
+	raw, _ := json.Marshal(base64.StdEncoding.EncodeToString(data))
+	return protocol.Print{
+		Type:    protocol.TypePrint,
+		ID:      id,
+		Kind:    protocol.KindRaw,
+		Printer: protocol.Target{Role: "receipt"},
+		Data:    raw,
+	}
+}
+
+// readStatusUntil reads job.status messages for id until state, returning the states seen.
+func readStatusUntil(t *testing.T, c *websocket.Conn, id, state string) []string {
+	t.Helper()
+	var seen []string
+	for {
+		var s protocol.JobStatus
+		readJSON(t, c, &s)
+		if s.Type != protocol.TypeJobStatus || s.ID != id {
+			t.Fatalf("unexpected message %+v", s)
+		}
+		seen = append(seen, s.State)
+		if s.State == state {
+			return seen
+		}
+		if s.State == protocol.StateFailed {
+			t.Fatalf("job failed: %s", s.Error)
+		}
+	}
+}
+
+func TestPrintFlow(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+	body := []byte("\x1b@hello")
+
+	if err := c.WriteJSON(printMsg("job-1", body)); err != nil {
+		t.Fatal(err)
+	}
+	seen := readStatusUntil(t, c, "job-1", protocol.StateDone)
+	if seen[0] != protocol.StateQueued {
+		t.Fatalf("first status = %q, want queued (all: %v)", seen[0], seen)
+	}
+	calls := r.spooler.Calls()
+	if len(calls) != 1 || calls[0].Printer != "Till" || string(calls[0].Bytes) != string(body) {
+		t.Fatalf("spooler calls = %+v", calls)
+	}
+	if r.store.Site(site).LastUsedAt.IsZero() {
+		t.Fatal("site was not touched on print")
+	}
+
+	if err := c.WriteJSON(printMsg("job-1", body)); err != nil {
+		t.Fatal(err)
+	}
+	var s protocol.JobStatus
+	readJSON(t, c, &s)
+	if s.Type != protocol.TypeJobStatus || s.ID != "job-1" || s.State != protocol.StateDone {
+		t.Fatalf("resend status = %+v, want done", s)
+	}
+	if n := len(r.spooler.Calls()); n != 1 {
+		t.Fatalf("spooler called %d times, want 1", n)
+	}
+}
+
+func TestStatusReachesEveryConnectionOfTheSite(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	a := r.connect(t, site)
+	b := r.connect(t, site)
+	if err := a.WriteJSON(printMsg("job-2", []byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	readStatusUntil(t, a, "job-2", protocol.StateDone)
+	readStatusUntil(t, b, "job-2", protocol.StateDone)
+}
+
+func TestBadRequestsKeepConnectionOpen(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+
+	both := printMsg("job-3", []byte("x"))
+	both.Printer = protocol.Target{Role: "receipt", Name: "Till"}
+	noID := printMsg("", []byte("x"))
+	for _, msg := range []any{
+		"not json",
+		map[string]string{"type": "launch.missiles"},
+		map[string]string{"nothing": "here"},
+		both,
+		noID,
+	} {
+		var err error
+		if s, ok := msg.(string); ok {
+			err = c.WriteMessage(websocket.TextMessage, []byte(s))
+		} else {
+			err = c.WriteJSON(msg)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e protocol.Error
+		readJSON(t, c, &e)
+		if e.Type != protocol.TypeError || e.Code != "bad_request" || e.Message == "" {
+			t.Fatalf("reply to %v = %+v, want bad_request", msg, e)
+		}
+	}
+	if err := c.WriteJSON(protocol.PrintersList{Type: protocol.TypePrintersList}); err != nil {
+		t.Fatal(err)
+	}
+	var p protocol.Printers
+	readJSON(t, c, &p)
+	if p.Type != protocol.TypePrinters {
+		t.Fatalf("after errors got %+v, want printers", p)
+	}
+	if n := len(r.spooler.Calls()); n != 0 {
+		t.Fatalf("spooler called %d times, want 0", n)
+	}
+}
+
+func TestOversizedMessageClosed(t *testing.T) {
+	r := newRig(t, &fakeApprover{})
+	allow(t, r)
+	c := r.connect(t, site)
+
+	go c.WriteMessage(websocket.TextMessage, make([]byte, 11<<20)) // may fail once the server closes
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, _, err := c.ReadMessage()
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.CloseMessageTooBig {
+		t.Fatalf("read error = %v, want close 1009", err)
+	}
+}

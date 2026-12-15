@@ -1,0 +1,350 @@
+// Package server is the bridge's local WebSocket route: the loopback endpoint websites connect to.
+// It is the security boundary: a site the user has not allowed gets nothing, not even the version.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/hmmdlthf/printbridge/protocol"
+	"github.com/hmmdlthf/printbridge/queue"
+	"github.com/hmmdlthf/printbridge/store"
+)
+
+const (
+	// DefaultAskTimeout is how long the user has to answer "Allow this site?".
+	DefaultAskTimeout = 60 * time.Second
+
+	maxMessage = 10 << 20 // bytes per incoming message
+	sendBuffer = 64       // outgoing messages queued per connection before it is dropped
+	writeWait  = 10 * time.Second
+	// lingerTime bounds how long an oversized message is discarded off the socket after the
+	// 1009 close, so the sender finishes writing and can read the close frame.
+	lingerTime = 2 * time.Second
+)
+
+// Error codes sent in protocol.Error.
+const (
+	CodeBadRequest    = "bad_request"
+	CodeQueueError    = "queue_error"
+	CodePrintersError = "printers_error"
+)
+
+// Approver asks the user whether a site may use the bridge.
+type Approver interface {
+	Ask(ctx context.Context, origin string) (store.Decision, error)
+}
+
+// Local serves the local WebSocket route.
+type Local struct {
+	Store         *store.Store
+	Queue         *queue.Queue
+	Printers      func() ([]protocol.PrinterInfo, error)
+	Approver      Approver
+	BridgeVersion string
+	AskTimeout    time.Duration // DefaultAskTimeout when zero
+
+	mu    sync.Mutex
+	conns map[string]map[*conn]struct{} // open connections by normalised origin
+	asks  map[string]*pendingAsk        // approval prompts in progress by normalised origin
+}
+
+type conn struct {
+	ws     *websocket.Conn
+	send   chan []byte // written only under Local.mu while !closed; drained by writeLoop
+	closed bool        // guarded by Local.mu
+}
+
+type pendingAsk struct {
+	done     chan struct{} // closed when decision and err are set
+	decision store.Decision
+	err      error
+}
+
+var upgrader = websocket.Upgrader{
+	// The origin is checked against the user's decisions before Upgrade is called.
+	CheckOrigin: func(*http.Request) bool { return true },
+}
+
+// Handler returns the HTTP handler for the route.
+func (l *Local) Handler() http.Handler { return http.HandlerFunc(l.serve) }
+
+func forbid(w http.ResponseWriter) { http.Error(w, "forbidden", http.StatusForbidden) }
+
+func (l *Local) serve(w http.ResponseWriter, r *http.Request) {
+	raw := r.Header.Get("Origin")
+	if raw == "" {
+		forbid(w)
+		return
+	}
+	site := l.Store.Site(raw)
+	if site.Origin == "" { // the store could not parse it
+		forbid(w)
+		return
+	}
+	origin := site.Origin
+	switch site.Decision {
+	case store.Allowed:
+	case store.Blocked:
+		forbid(w)
+		return
+	default:
+		d, err := l.decide(r.Context(), origin)
+		if err != nil || d != store.Allowed {
+			forbid(w)
+			return
+		}
+	}
+
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return // Upgrade has already replied
+	}
+	l.run(ws, origin)
+}
+
+// decide waits for the user's answer about origin. Connections from the same origin share one
+// prompt; a later connection that arrives after the answer was stored reads it from the store.
+func (l *Local) decide(ctx context.Context, origin string) (store.Decision, error) {
+	l.mu.Lock()
+	p, ok := l.asks[origin]
+	if !ok {
+		if d := l.Store.Site(origin).Decision; d == store.Allowed || d == store.Blocked {
+			l.mu.Unlock()
+			return d, nil
+		}
+		p = &pendingAsk{done: make(chan struct{})}
+		if l.asks == nil {
+			l.asks = map[string]*pendingAsk{}
+		}
+		l.asks[origin] = p
+		go l.ask(origin, p)
+	}
+	l.mu.Unlock()
+
+	select {
+	case <-p.done:
+		return p.decision, p.err
+	case <-ctx.Done():
+		return store.Unknown, ctx.Err()
+	}
+}
+
+// ask runs one approval prompt. An Allowed or Blocked answer is stored; a timeout, an error or
+// any other answer stores nothing, so the site can ask again later.
+func (l *Local) ask(origin string, p *pendingAsk) {
+	defer func() {
+		l.mu.Lock()
+		delete(l.asks, origin)
+		l.mu.Unlock()
+		close(p.done)
+	}()
+	if l.Approver == nil {
+		p.err = errors.New("server: no approver")
+		return
+	}
+	timeout := l.AskTimeout
+	if timeout <= 0 {
+		timeout = DefaultAskTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	type answer struct {
+		d   store.Decision
+		err error
+	}
+	res := make(chan answer, 1)
+	go func() {
+		d, err := l.Approver.Ask(ctx, origin)
+		res <- answer{d, err}
+	}()
+	var a answer
+	select {
+	case a = <-res:
+	case <-ctx.Done(): // an approver that ignores ctx must not hold the connection
+		p.err = fmt.Errorf("server: no answer about %s within %v", origin, timeout)
+		return
+	}
+	if a.err != nil {
+		p.err = a.err
+		return
+	}
+	if a.d == store.Allowed || a.d == store.Blocked {
+		if err := l.Store.SetSite(origin, a.d); err != nil {
+			p.err = err
+			return
+		}
+	}
+	p.decision = a.d
+}
+
+// run serves one accepted connection until it closes.
+func (l *Local) run(ws *websocket.Conn, origin string) {
+	c := &conn{ws: ws, send: make(chan []byte, sendBuffer)}
+	c.send <- mustJSON(protocol.Hello{Type: protocol.TypeHello, Version: protocol.Version, Bridge: l.BridgeVersion})
+
+	l.mu.Lock()
+	if l.conns == nil {
+		l.conns = map[string]map[*conn]struct{}{}
+	}
+	if l.conns[origin] == nil {
+		l.conns[origin] = map[*conn]struct{}{}
+	}
+	l.conns[origin][c] = struct{}{}
+	l.mu.Unlock()
+
+	writerDone := make(chan struct{})
+	go c.writeLoop(writerDone)
+
+	ws.SetReadLimit(maxMessage)
+	for {
+		_, b, err := ws.ReadMessage()
+		if err != nil {
+			if errors.Is(err, websocket.ErrReadLimit) {
+				// The library has sent close 1009. Throw away the rest of the message, unread
+				// and unkept, so the sender's write completes and it can read the close frame.
+				nc := ws.NetConn()
+				nc.SetReadDeadline(time.Now().Add(lingerTime))
+				io.Copy(io.Discard, nc)
+			}
+			break
+		}
+		l.handle(c, origin, b)
+	}
+
+	l.mu.Lock()
+	l.dropLocked(c, origin)
+	close(c.send)
+	l.mu.Unlock()
+	<-writerDone
+	ws.Close()
+}
+
+// writeLoop is the only writer of c.ws's data messages.
+func (c *conn) writeLoop(done chan<- struct{}) {
+	defer close(done)
+	failed := false
+	for b := range c.send {
+		if failed {
+			continue
+		}
+		c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+		if err := c.ws.WriteMessage(websocket.TextMessage, b); err != nil {
+			failed = true
+			c.ws.Close() // ends the read loop
+		}
+	}
+}
+
+// dropLocked stops delivering to c. Caller holds l.mu.
+func (l *Local) dropLocked(c *conn, origin string) {
+	c.closed = true
+	if set := l.conns[origin]; set != nil {
+		delete(set, c)
+		if len(set) == 0 {
+			delete(l.conns, origin)
+		}
+	}
+}
+
+// sendLocked queues b for c without blocking. A connection whose buffer is full is not keeping
+// up and is closed. Caller holds l.mu.
+func (l *Local) sendLocked(c *conn, origin string, b []byte) {
+	if c.closed {
+		return
+	}
+	select {
+	case c.send <- b:
+	default:
+		l.dropLocked(c, origin)
+		c.ws.Close() // ends the read loop, which finishes the cleanup
+	}
+}
+
+func (l *Local) reply(c *conn, origin string, v any) {
+	b := mustJSON(v)
+	l.mu.Lock()
+	l.sendLocked(c, origin, b)
+	l.mu.Unlock()
+}
+
+func (l *Local) fail(c *conn, origin, code, msg string) {
+	l.reply(c, origin, protocol.Error{Type: protocol.TypeError, Code: code, Message: msg})
+}
+
+// Notify sends a job status to every open connection of origin. It never blocks; it is the
+// queue's notify function.
+func (l *Local) Notify(origin string, s protocol.JobStatus) {
+	b := mustJSON(s)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for c := range l.conns[origin] {
+		l.sendLocked(c, origin, b)
+	}
+}
+
+func (l *Local) handle(c *conn, origin string, b []byte) {
+	env, err := protocol.Decode(b)
+	if err != nil {
+		l.fail(c, origin, CodeBadRequest, "message is not a JSON object with a type: "+err.Error())
+		return
+	}
+	switch env.Type {
+	case protocol.TypePrintersList:
+		list := []protocol.PrinterInfo{}
+		if l.Printers != nil {
+			got, err := l.Printers()
+			if err != nil {
+				l.fail(c, origin, CodePrintersError, err.Error())
+				return
+			}
+			if got != nil {
+				list = got
+			}
+		}
+		l.reply(c, origin, protocol.Printers{Type: protocol.TypePrinters, Printers: list})
+	case protocol.TypePrint:
+		var m protocol.Print
+		if err := json.Unmarshal(env.Raw, &m); err != nil {
+			l.fail(c, origin, CodeBadRequest, "print message is not valid: "+err.Error())
+			return
+		}
+		if m.ID == "" {
+			l.fail(c, origin, CodeBadRequest, "print message needs an id")
+			return
+		}
+		if err := m.Printer.Validate(); err != nil {
+			l.fail(c, origin, CodeBadRequest, err.Error())
+			return
+		}
+		if err := l.Store.TouchSite(origin); err != nil {
+			log.Printf("server: recording use of %s: %v", origin, err)
+		}
+		s, err := l.Queue.Submit(origin, m)
+		if err != nil {
+			l.fail(c, origin, CodeQueueError, err.Error())
+			return
+		}
+		l.reply(c, origin, s)
+	default:
+		l.fail(c, origin, CodeBadRequest, fmt.Sprintf("unknown message type %q", env.Type))
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // only protocol structs are marshalled here
+	}
+	return b
+}
