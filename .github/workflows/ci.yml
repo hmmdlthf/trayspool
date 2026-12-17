@@ -4,6 +4,11 @@
 # from "trayspool-release keygen", kept in the repository variable TRAYSPOOL_UPDATE_KEY; without
 # it the zip never updates itself. Signing latest.json is a separate step the owner runs with the
 # private key, which CI never sees.
+#
+# The windows job runs on the owner's self-hosted Windows Server 2022 VM (see
+# docs/windows-runner.md for its one-time setup). The VM keeps state between runs, so every step
+# there must be safe to run again. This repository is public and the VM runs whatever a workflow
+# says, so pull requests from forks never reach it.
 name: ci
 
 on:
@@ -50,7 +55,14 @@ jobs:
         run: TRAYSPOOL_CORE_LIB=$PWD/linux/core/libtrayspool_core.so flutter test --tags ffi
 
   windows:
-    runs-on: windows-latest
+    runs-on: [self-hosted, win-22-prox-vm]
+    # Forks' pull requests run code we have not read: they never reach the VM.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 60
+    # One run at a time: runs share the test printers and the app's one-instance lock.
+    concurrency:
+      group: trayspool-windows-vm
+      cancel-in-progress: false
     defaults:
       run:
         shell: powershell
@@ -63,6 +75,7 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.50.3
+          cache: true
       - name: MinGW-w64 gcc (for cgo)
         run: |
           if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
@@ -78,11 +91,26 @@ jobs:
 
       - name: Test printers
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-printers.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The ffi test prints to a printer named Receipt.
-          Add-PrinterPort -Name 'C:\trayspool-test\receipt.prn'
-          Add-Printer -Name 'Receipt' -DriverName 'Generic / Text Only' -PortName 'C:\trayspool-test\receipt.prn'
+          $receiptPort = 'C:\trayspool-test\receipt.prn'
+          $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          if ($me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-printers.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # The ffi test prints to a printer named Receipt.
+            if (-not (Get-PrinterPort -Name $receiptPort -ErrorAction SilentlyContinue)) {
+              Add-PrinterPort -Name $receiptPort
+            }
+            if (-not (Get-Printer -Name 'Receipt' -ErrorAction SilentlyContinue)) {
+              Add-Printer -Name 'Receipt' -DriverName 'Generic / Text Only' -PortName $receiptPort
+            }
+          }
+          $found = @(Get-Printer -Name 'TraySpool Test *' -ErrorAction SilentlyContinue).Count
+          if ($found -lt 2 -or -not (Get-Printer -Name 'Receipt' -ErrorAction SilentlyContinue)) {
+            Write-Host '::error::The test printers are missing and this runner is not an administrator. Do step 3 of docs/windows-runner.md on the VM.'
+            exit 1
+          }
+          # Output of an earlier run.
+          Remove-Item C:\trayspool-test\*.prn -ErrorAction SilentlyContinue
 
       - name: go test, with the test printers
         run: |
