@@ -24,7 +24,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -67,12 +67,16 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the VM's tools (docs/windows-runner.md, step 2)
         run: |
           $missing = @()
-          foreach ($c in 'git', 'bash', 'unzip', 'gcc', 'objdump') {
+          foreach ($c in 'git', 'bash', 'gcc', 'objdump') {
             if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { $missing += "$c (not on PATH)" }
+          }
+          # flutter-action unzips the SDK inside bash, where Git for Windows adds its own tools.
+          if ((Get-Command bash -ErrorAction SilentlyContinue) -and -not (bash -lc 'command -v unzip')) {
+            $missing += 'unzip (inside Git Bash)'
           }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vc = $null
