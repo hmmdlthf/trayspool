@@ -1,0 +1,119 @@
+{
+  "version": "1",
+  "rollMM": 58,
+  "blocks": [
+    {
+      "type": "text",
+      "text": "Corner Shop",
+      "align": "center",
+      "bold": true,
+      "size": 2
+    },
+    {
+      "type": "text",
+      "text": "12 Main Street",
+      "align": "center"
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "text",
+      "text": "ආයුබෝවන් / வணக்கம் / مرحبا"
+    },
+    {
+      "type": "row",
+      "columns": [
+        {
+          "text": "කිරි පැකට්",
+          "width": 3
+        },
+        {
+          "text": "2",
+          "width": 1,
+          "align": "right"
+        },
+        {
+          "text": "560.00",
+          "width": 2,
+          "align": "right"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "columns": [
+        {
+          "text": "பால்",
+          "width": 3
+        },
+        {
+          "text": "1",
+          "width": 1,
+          "align": "right"
+        },
+        {
+          "text": "310.00",
+          "width": 2,
+          "align": "right"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "columns": [
+        {
+          "text": "حليب",
+          "width": 3
+        },
+        {
+          "text": "3",
+          "width": 1,
+          "align": "right"
+        },
+        {
+          "text": "1250.00",
+          "width": 2,
+          "align": "right"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "row",
+      "bold": true,
+      "columns": [
+        {
+          "text": "Total",
+          "width": 3
+        },
+        {
+          "text": "2120.00",
+          "width": 3,
+          "align": "right"
+        }
+      ]
+    },
+    {
+      "type": "space"
+    },
+    {
+      "type": "text",
+      "text": "ස්තූතියි / நன்றி / شكراً",
+      "align": "center"
+    },
+    {
+      "type": "qr",
+      "value": "https://shop.example/orders/1042"
+    },
+    {
+      "type": "space",
+      "lines": 2
+    },
+    {
+      "type": "cut"
+    }
+  ]
+}

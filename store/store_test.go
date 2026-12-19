@@ -199,3 +199,36 @@ func TestSetReceiptValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsetRole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRolePrinter("kitchen", "K1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRolePrinter("label", "L1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnsetRole("kitchen"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnsetRole("never-set"); err != nil {
+		t.Fatalf("unsetting an unset role: %v", err)
+	}
+	if _, ok := s.RolePrinter("kitchen"); ok {
+		t.Fatal("kitchen still set")
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := again.RolePrinter("label"); !ok || p != "L1" {
+		t.Fatalf("label = %q, %v", p, ok)
+	}
+	if _, ok := again.RolePrinter("kitchen"); ok {
+		t.Fatal("kitchen came back after reopen")
+	}
+}

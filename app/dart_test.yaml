@@ -1,0 +1,3 @@
+tags:
+  # Runs against the real core library; set TRAYSPOOL_CORE_LIB to its path.
+  ffi:

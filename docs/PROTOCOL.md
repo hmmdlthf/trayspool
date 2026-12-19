@@ -32,6 +32,8 @@ remembered.
 
 | What the bridge sees | Answer |
 | --- | --- |
+| A `Host` other than `127.0.0.1`, `localhost` or `[::1]` with the port connected to (for example a name that resolves to `127.0.0.1`, such as `localtest.me`) | HTTP `403`, without a prompt |
+| A request from the bridge's own HTML renderer (a page being printed), or an `Origin` on a `.invalid` host | HTTP `403`, without a prompt |
 | Not a WebSocket upgrade request (a plain `GET`) | HTTP `400` |
 | No `Origin` header, or one that cannot be parsed | HTTP `403` |
 | Origin the user blocked | HTTP `403` |
@@ -130,6 +132,34 @@ let your site avoid knowing printer names.
 | `image` | a base64 string of a PNG or JPEG file |
 | `raw` | a base64 string of bytes sent to the printer unchanged (for example ESC/POS you built yourself) |
 | `html` | `{"html": "<p>...</p>"}` or `{"url": "https://..."}`; the bridge draws the page to a PDF and prints that. Not every bridge build can print HTML; if not, the job fails with "html printing is not available" |
+
+Rules for `html` data, checked when the message arrives (a broken one is answered with a `bad_request` error and is not queued):
+
+- It is an object with exactly one of `html` and `url`, and that one is not empty.
+- `html` is at most 5 MiB.
+- `url` is an absolute `http` or `https` URL on the same origin as the page that sent the job (same scheme, host and port; `HTTPS://Shop.Example:443/r` matches `https://shop.example`). `file://` and other-site URLs are refused.
+
+How an `html` page is drawn (the Windows app draws it with Microsoft Edge WebView2, off screen):
+
+- A `url` is fetched by the bridge, without the user's browser cookies or logins. For a page behind
+  a login, send the markup in `html` instead.
+- Relative links in `html` markup (images, stylesheets, scripts) resolve against your site's
+  origin, unless the markup has its own `<base href>`.
+- Scripts run. Dialogs, new windows and downloads do not.
+- The page cannot load `file:` URLs, URLs with a user name or password, or the bridge's own ports
+  on the computer (17890 and 17891, and any port the bridge listens on). Those requests fail, and
+  the bridge refuses any connection from a page being printed, so a printed page can never send
+  jobs or open a WebSocket to the bridge.
+- Each page is drawn in a new browser view that is closed when the job ends, and the bridge clears
+  its cookies, local storage, IndexedDB and cache before each page loads. Nothing a page stores
+  (including `sessionStorage`) is meant to reach a later page. Do not rely on storage between
+  jobs.
+- The page has 30 seconds to load and be printed to PDF. After that the job fails with "the page
+  took too long to load". A page that fails to load fails the job with "the page could not be
+  loaded".
+- Without `paperMM` the page is A4; without `marginMM` (or with 0) the margins are 10 mm.
+- The PC needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 usually have. Without
+  it the job fails with "html printing needs the Microsoft Edge WebView2 Runtime".
 
 `options` (all optional):
 

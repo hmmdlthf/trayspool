@@ -3,10 +3,13 @@
 package trayspool
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	_ "embed"
 	"errors"
 	"fmt"
+	"image/png"
 	"log"
 	"net"
 	"net/http"
@@ -17,6 +20,7 @@ import (
 	"github.com/hmmdlthf/trayspool/job"
 	"github.com/hmmdlthf/trayspool/protocol"
 	"github.com/hmmdlthf/trayspool/queue"
+	"github.com/hmmdlthf/trayspool/receipt"
 	"github.com/hmmdlthf/trayspool/render"
 	"github.com/hmmdlthf/trayspool/server"
 	"github.com/hmmdlthf/trayspool/store"
@@ -28,6 +32,11 @@ const (
 	TLSAddr   = "127.0.0.1:17891" // wss://, only when a certificate is configured
 )
 
+// sampleReceipt is the receipt a test print and the preview draw.
+//
+//go:embed sample-receipt.json
+var sampleReceipt []byte
+
 // Config is everything a host application supplies.
 type Config struct {
 	DataDir  string // settings.json and jobs/ live here
@@ -38,15 +47,27 @@ type Config struct {
 	Version  string          // reported to connected sites in hello
 	// CertFile and KeyFile enable the wss:// listener when both are set.
 	CertFile, KeyFile string
+	// OnStatus, when set, is called with every job status after it has been sent to the site's
+	// connections. It must not block.
+	OnStatus func(origin string, s protocol.JobStatus)
+	// AskTimeout and PickTimeout bound the "Allow this site?" and "Which printer?" prompts; zero
+	// means the defaults.
+	AskTimeout, PickTimeout time.Duration
+	// PlainAddr and TLSAddr override the listen addresses; empty means the constants. Each must
+	// be a loopback IP address with a port.
+	PlainAddr, TLSAddr string
 }
 
 // Bridge is the assembled bridge.
 type Bridge struct {
-	store *store.Store
-	disp  *job.Dispatcher
-	queue *queue.Queue
-	local *server.Local
-	tls   *tls.Config // nil: no wss listener
+	store  *store.Store
+	disp   *job.Dispatcher
+	queue  *queue.Queue
+	local  *server.Local
+	tls    *tls.Config // nil: no wss listener
+	shaper *render.Shaper
+
+	plainAddr, tlsAddr string
 
 	mu    sync.Mutex
 	ran   bool     // Run was called
@@ -57,6 +78,18 @@ type Bridge struct {
 func New(c Config) (*Bridge, error) {
 	if c.DataDir == "" || c.Spooler == nil {
 		return nil, errors.New("trayspool: DataDir and Spooler are required")
+	}
+	plainAddr, tlsAddr := c.PlainAddr, c.TLSAddr
+	if plainAddr == "" {
+		plainAddr = PlainAddr
+	}
+	if tlsAddr == "" {
+		tlsAddr = TLSAddr
+	}
+	for _, a := range []string{plainAddr, tlsAddr} {
+		if err := checkLoopback(a); err != nil {
+			return nil, err
+		}
 	}
 	var tlsConf *tls.Config
 	if c.CertFile != "" || c.KeyFile != "" {
@@ -74,16 +107,36 @@ func New(c Config) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	disp := &job.Dispatcher{Spooler: c.Spooler, HTML: c.HTML, Store: st, Shaper: shaper, Pick: c.Pick}
+	disp := &job.Dispatcher{Spooler: c.Spooler, HTML: c.HTML, Store: st, Shaper: shaper, Pick: c.Pick, PickTimeout: c.PickTimeout}
 	// The queue reports through local.Notify and local submits to the queue, so local is made
 	// first and gets its Queue before anything is served.
-	local := &server.Local{Store: st, Printers: disp.Printers, Approver: c.Approver, BridgeVersion: c.Version}
-	q, err := queue.New(filepath.Join(c.DataDir, "jobs"), disp.Run, local.Notify)
+	local := &server.Local{Store: st, Printers: disp.Printers, Approver: c.Approver, BridgeVersion: c.Version, AskTimeout: c.AskTimeout}
+	notify := local.Notify
+	if c.OnStatus != nil {
+		notify = func(origin string, s protocol.JobStatus) {
+			local.Notify(origin, s)
+			c.OnStatus(origin, s)
+		}
+	}
+	q, err := queue.New(filepath.Join(c.DataDir, "jobs"), disp.Run, notify)
 	if err != nil {
 		return nil, err
 	}
 	local.Queue = q
-	return &Bridge{store: st, disp: disp, queue: q, local: local, tls: tlsConf}, nil
+	return &Bridge{store: st, disp: disp, queue: q, local: local, tls: tlsConf,
+		shaper: shaper, plainAddr: plainAddr, tlsAddr: tlsAddr}, nil
+}
+
+// checkLoopback reports an error unless addr is host:port with host a loopback IP address.
+func checkLoopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("trayspool: address %q: %w", addr, err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("trayspool: address %q is not a loopback IP address", addr)
+	}
+	return nil
 }
 
 // Store is the bridge's settings: sites, roles and receipt printers.
@@ -91,6 +144,41 @@ func (b *Bridge) Store() *store.Store { return b.store }
 
 // Printers is the spooler's printers with receipt and role settings filled in.
 func (b *Bridge) Printers() ([]protocol.PrinterInfo, error) { return b.disp.Printers() }
+
+// Revoke closes every open connection of origin. Call it after blocking or removing the site in
+// the store.
+func (b *Bridge) Revoke(origin string) { b.local.Revoke(origin) }
+
+// TestPrint prints the sample receipt to the named printer. It skips the site check and the
+// queue. A receipt printer gets ESC/POS; any other printer gets an image.
+func (b *Bridge) TestPrint(ctx context.Context, printer string) error {
+	m := protocol.Print{
+		Type:    protocol.TypePrint,
+		ID:      "test-print",
+		Kind:    protocol.KindReceipt,
+		Printer: protocol.Target{Name: printer},
+		Data:    sampleReceipt,
+	}
+	return b.disp.Print(ctx, "TraySpool", m)
+}
+
+// PreviewReceipt draws the sample receipt for a roll of rollMM (58 or 80) and returns it as a
+// PNG, the same picture a receipt printer is sent.
+func (b *Bridge) PreviewReceipt(rollMM int) ([]byte, error) {
+	doc, err := receipt.Parse(sampleReceipt)
+	if err != nil {
+		return nil, err
+	}
+	page, err := b.shaper.Render(doc, render.DotsFor(rollMM))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, page.Img); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
 
 // Addrs returns the addresses Run is listening on; empty before Run has bound them.
 func (b *Bridge) Addrs() []string {
@@ -109,14 +197,14 @@ func (b *Bridge) Run(ctx context.Context) error {
 	if ran {
 		return errors.New("trayspool: Run was already called")
 	}
-	plain, err := net.Listen("tcp", PlainAddr)
+	plain, err := net.Listen("tcp", b.plainAddr)
 	if err != nil {
 		return err
 	}
 	listeners := []net.Listener{plain}
 	b.record(plain)
 	if b.tls != nil {
-		secure, err := net.Listen("tcp", TLSAddr)
+		secure, err := net.Listen("tcp", b.tlsAddr)
 		if err != nil {
 			plain.Close()
 			return err
