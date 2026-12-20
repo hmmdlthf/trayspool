@@ -32,7 +32,7 @@ the Go tests on Windows, the release build, the Dart binding against the DLL (T7
    ```powershell
    choco install git visualstudio2022buildtools visualstudio2022-workload-vctools mingw -y
    ```
-   - Git for Windows gives the Flutter setup step its `bash` and `unzip`.
+   - Git for Windows: checkout and Flutter use `git`.
    - Visual Studio Build Tools with the C++ workload is what `flutter build windows` compiles with.
    - `mingw` is gcc for cgo; check that `C:\ProgramData\mingw64\mingw64\bin` is on the system
      `PATH` (`gcc --version` and `objdump --version` answer in a new PowerShell).
@@ -42,7 +42,8 @@ the Go tests on Windows, the release build, the Dart binding against the DLL (T7
      whole machine).
    - Only if the service account is not an administrator, turn on Developer Mode:
      `reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /t REG_DWORD /v AllowDevelopmentWithoutDevLicense /d 1 /f`
-   - Go and Flutter come from the workflow (`setup-go`, `flutter-action`); nothing to install.
+   - Go comes from `setup-go`. Flutter 3.50.3 is downloaded by the job once and kept in
+     `C:\tools\flutter-3.50.3`; delete that folder to make the next run fetch it again.
    - Restart the runner service after installing, so it picks up the new `PATH`:
      `Restart-Service "actions.runner.*trayspool*"`.
 3. **Test printers**, only if the service account is not an administrator. Elevated, from a

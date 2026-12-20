@@ -71,12 +71,8 @@ jobs:
       - name: Check the VM's tools (docs/windows-runner.md, step 2)
         run: |
           $missing = @()
-          foreach ($c in 'git', 'bash', 'gcc', 'objdump') {
+          foreach ($c in 'git', 'gcc', 'objdump', 'tar') {
             if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { $missing += "$c (not on PATH)" }
-          }
-          # flutter-action unzips the SDK inside bash, where Git for Windows adds its own tools.
-          if ((Get-Command bash -ErrorAction SilentlyContinue) -and -not (bash -lc 'command -v unzip')) {
-            $missing += 'unzip (inside Git Bash)'
           }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $vc = $null
@@ -99,11 +95,23 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.50.3
-          cache: true
+      - name: Flutter 3.50.3, kept on the VM between runs
+        run: |
+          $ver = '3.50.3'
+          $root = "C:\tools\flutter-$ver"
+          if (-not (Test-Path "$root\flutter\bin\flutter.bat")) {
+            $ProgressPreference = 'SilentlyContinue'
+            $zip = Join-Path $env:RUNNER_TEMP "flutter-$ver.zip"
+            Invoke-WebRequest "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$ver-stable.zip" -OutFile $zip
+            $tmp = "$root.partial"
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path $tmp | Out-Null
+            tar -xf $zip -C $tmp   # Windows' own bsdtar reads zip, far faster than Expand-Archive
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Rename-Item $tmp $root
+            Remove-Item $zip
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value "$root\flutter\bin"
       - name: Show the tools
         run: |
           go version
