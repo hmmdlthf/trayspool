@@ -66,6 +66,12 @@ jobs:
     defaults:
       run:
         shell: powershell
+    env:
+      # Go stamps builds with git's status. git refuses a checkout another account made unless
+      # it is trusted; trusting it here, for this job only, leaves the VM's git settings alone.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: '*'
     steps:
       - uses: actions/checkout@v5
       - name: Check the VM's tools (docs/windows-runner.md, step 2)
