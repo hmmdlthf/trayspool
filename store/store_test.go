@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -144,7 +145,8 @@ func TestAtomicWrite(t *testing.T) {
 		t.Fatalf("dir holds %v", entries)
 	}
 	info, _ := os.Stat(path)
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no Unix modes; the file sits in the user's own %LOCALAPPDATA%.
+	if info.Mode().Perm() != 0o600 && runtime.GOOS != "windows" {
 		t.Fatalf("mode = %v", info.Mode().Perm())
 	}
 }
