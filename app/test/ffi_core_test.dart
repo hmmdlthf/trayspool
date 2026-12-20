@@ -131,7 +131,15 @@ void main() {
       expect(out.single.path, endsWith('-Receipt.bin'));
       expect(out.single.readAsBytesSync().take(2), [0x1B, 0x40]);
     } else if (Platform.environment['TRAYSPOOL_TEST_PRN'] case final prn?) {
-      expect(File(prn).readAsBytesSync().take(2), [0x1B, 0x40]);
+      // "done" means the spooler took the job; it writes the port's file a moment later, so wait
+      // for it as the Go tests do.
+      final file = File(prn);
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while ((!file.existsSync() || file.lengthSync() < 2) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      expect(file.readAsBytesSync().take(2), [0x1B, 0x40]);
     }
 
     await messages.cancel();
