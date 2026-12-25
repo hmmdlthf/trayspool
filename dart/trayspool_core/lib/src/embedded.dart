@@ -19,6 +19,8 @@ import 'ffi_core.dart';
 /// The site's own pages in this computer's browser reach it too, at TraySpool's usual address.
 /// When TraySpool itself, or another such app, already has that address, this one takes a free
 /// port, so [connect] always works.
+///
+/// There is one core in a process: [stop] one before you start another.
 class EmbeddedTraySpool {
   EmbeddedTraySpool({
     required this.dataDir,
@@ -61,12 +63,14 @@ class EmbeddedTraySpool {
 
   Future<Uri> _start() async {
     _events ??= _core.events.listen(_onEvent, onError: (_) {});
-    final first = await _startAt(address);
-    if (first != null) return first;
-    await _core.stop();
-    final second = await _startAt('127.0.0.1:0');
-    if (second != null) return second;
-    await _core.stop();
+    for (final addr in [address, '127.0.0.1:0']) {
+      final open = await _startAt(addr);
+      if (open != null) {
+        await _allowOnlySite();
+        return open;
+      }
+      await _core.stop();
+    }
     throw const CoreException('Printing could not start on this computer');
   }
 
@@ -83,6 +87,17 @@ class EmbeddedTraySpool {
     final status = await _core.call('status') as Map<String, dynamic>;
     final open = status['addrs'] as List? ?? const [];
     return open.isEmpty ? null : Uri.parse('ws://${open.first}');
+  }
+
+  /// The folder may come from a time when the app belonged to another site.
+  Future<void> _allowOnlySite() async {
+    final sites = await _core.call('sites') as List? ?? const [];
+    for (final s in sites.cast<Map<String, dynamic>>()) {
+      if (s['origin'] != site.origin) {
+        await _core.call('removeSite', {'origin': s['origin']});
+      }
+    }
+    await _core.call('setSite', {'origin': site.origin, 'decision': 'allowed'});
   }
 
   /// Opens a connection as [site].

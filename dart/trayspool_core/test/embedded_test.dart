@@ -98,4 +98,29 @@ void main() {
     expect((await tray.start()).port, isNot(taken.port));
     await (await tray.connect()).close();
   }, skip: skip);
+
+  test('moves to another site', () async {
+    tray = EmbeddedTraySpool(
+      dataDir: dir.path,
+      site: site,
+      version: '1',
+      address: '127.0.0.1:0',
+    );
+    await (await tray.connect()).close();
+    await tray.stop();
+    tray = EmbeddedTraySpool(
+      dataDir: dir.path,
+      site: Uri.parse('http://new.example:8080'),
+      version: '1',
+      address: '127.0.0.1:0',
+    );
+    await (await tray.connect()).close();
+    await expectLater(
+      WebSocket.connect(
+        '${await tray.start()}',
+        headers: {'Origin': site.origin},
+      ),
+      throwsA(isA<WebSocketException>()),
+    );
+  }, skip: skip);
 }
