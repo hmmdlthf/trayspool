@@ -27,6 +27,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/hmmdlthf/trayspool/job"
+	"github.com/hmmdlthf/trayspool/models"
 	"github.com/hmmdlthf/trayspool/protocol"
 	"github.com/hmmdlthf/trayspool/queue"
 	"github.com/hmmdlthf/trayspool/receipt"
@@ -555,5 +556,100 @@ func TestNewRejectsNonLoopbackAddr(t *testing.T) {
 	}
 	if _, err := New(Config{DataDir: t.TempDir(), Spooler: &job.FakeSpooler{}, PlainAddr: "127.0.0.1:0", TLSAddr: "[::1]:0"}); err != nil {
 		t.Fatalf("loopback rejected: %v", err)
+	}
+}
+
+// A website lists the models, sets a printer up, previews on it and prints labels on it.
+func TestModelsSetupPreviewAndLabels(t *testing.T) {
+	b, out := newBridge(t, func(c *Config) {
+		c.PlainAddr = "127.0.0.1:0"
+		c.Spooler.(*job.FileSpooler).Names = []string{"Receipt58", "Office", "TSC TE200"}
+		c.Drivers = func() (map[string]string, error) {
+			return map[string]string{"Office": "EPSON TM-T88V Receipt"}, nil
+		}
+	})
+	runBridge(t, b)
+	c, _, err := websocket.DefaultDialer.Dial("ws://"+b.Addrs()[0], map[string][]string{"Origin": {allowedOrigin}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	ask := func(msg string, into any) {
+		t.Helper()
+		if msg != "" {
+			if err := c.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.ReadJSON(into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hello protocol.Hello
+	if ask("", &hello); len(hello.Features) != 3 {
+		t.Errorf("features %v", hello.Features)
+	}
+	var ms struct{ Models []models.Model }
+	if ask(`{"type":"models.list"}`, &ms); len(ms.Models) != len(models.All()) {
+		t.Errorf("%d models", len(ms.Models))
+	}
+	var ps protocol.Printers
+	ask(`{"type":"printers.list"}`, &ps)
+	if ps.Printers[1].SuggestModel != "epson-tm-t88v" || ps.Printers[2].SuggestModel != "tsc-te200" {
+		t.Errorf("suggestions: %+v", ps.Printers)
+	}
+	ps = protocol.Printers{}
+	ask(`{"type":"printer.setup","name":"TSC TE200","model":"tsc-te200","density":9,"offsetXMM":1.5,"roles":["label"]}`, &ps)
+	if p := ps.Printers[2]; !p.Label || p.Model != "tsc-te200" || p.Density != 9 || p.OffsetXMM != 1.5 || p.SuggestModel != "" || len(p.Roles) != 1 {
+		t.Errorf("after setup: %+v", p)
+	}
+	ps = protocol.Printers{}
+	ask(`{"type":"printer.setup","name":"Office","model":"epson-tm-t88v","roles":["receipt"]}`, &ps)
+	if p := ps.Printers[1]; !p.Receipt || p.RollMM != 80 || p.Roles[0] != "receipt" || len(ps.Printers[0].Roles) != 0 {
+		t.Errorf("after setup: %+v", ps.Printers)
+	}
+	for _, bad := range []string{`"name":"Gone","model":"tsc-te200"`, `"name":"Office","model":"nope"`,
+		`"name":"Office","model":"epson-tm-t88v","rollMM":58`, `"name":"TSC TE200","model":"tsc-te200","density":99`,
+		`"name":"Office","model":"epson-tm-t88v","roles":["boss"]`} {
+		var e protocol.Error
+		if ask(`{"type":"printer.setup",`+bad+`}`, &e); e.Code != "setup_error" {
+			t.Errorf("%s: %+v", bad, e)
+		}
+	}
+	var pr protocol.PreviewResult
+	ask(`{"type":"preview","id":"p1","kind":"receipt","printer":{"role":"receipt"},"data":`+string(sampleReceipt)+`}`, &pr)
+	if pr.ID != "p1" || pr.Error != "" || len(pr.Sheets) != 1 || pr.Sheets[0].WidthMM < 79.5 || len(pr.Sheets[0].PNG) == 0 {
+		t.Errorf("receipt preview: %q %d sheets", pr.Error, len(pr.Sheets))
+	}
+	pr = protocol.PreviewResult{}
+	ask(`{"type":"preview","id":"p2","kind":"label","model":"zebra-zd220","data":`+string(sampleLabel)+`}`, &pr)
+	if pr.ID != "p2" || pr.Error != "" || len(pr.Sheets) != 1 || pr.Sheets[0].HeightMM != 25 {
+		t.Errorf("label preview: %+v", pr)
+	}
+	pr = protocol.PreviewResult{}
+	if ask(`{"type":"preview","id":"p3","kind":"label","data":{}}`, &pr); pr.Error == "" || pr.ID != "p3" {
+		t.Errorf("bad preview: %+v", pr)
+	}
+
+	print := func(id, printer string) []string {
+		t.Helper()
+		if err := c.WriteJSON(protocol.Print{Type: "print", ID: id, Kind: "label", Printer: protocol.Target{Name: printer}, Data: sampleLabel}); err != nil {
+			t.Fatal(err)
+		}
+		return readStatuses(t, c, id)
+	}
+	if s := print("l1", "TSC TE200"); s[len(s)-1] != "done" {
+		t.Errorf("label print: %v", s)
+	}
+	if s := print("l2", "Receipt58"); s[len(s)-1] != "failed" {
+		t.Errorf("labels on a receipt printer: %v", s)
+	}
+	raw, err := os.ReadFile(filepath.Join(out, "1-TSC_TE200.bin"))
+	if err != nil || !bytes.HasPrefix(raw, []byte("SIZE 50 mm,25 mm\r\nGAP 2 mm,0 mm\r\n")) || !bytes.Contains(raw, []byte("DENSITY 9\r\n")) {
+		t.Errorf("label bytes: %.80q %v", raw, err)
+	}
+	if err := b.TestPrint(context.Background(), "TSC TE200"); err != nil {
+		t.Error(err)
 	}
 }

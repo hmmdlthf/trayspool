@@ -1,0 +1,17 @@
+{
+  "version": "1",
+  "widthMM": 50,
+  "heightMM": 25,
+  "gapMM": 2,
+  "labels": [
+    {
+      "blocks": [
+        {"type": "text", "text": "Corner Shop"},
+        {"type": "text", "text": "Milk packet 1 l / කිරි පැකට්", "bold": true},
+        {"type": "barcode", "symbology": "ean13", "value": "4006381333931"},
+        {"type": "text", "text": "4006381333931", "maxLines": 1},
+        {"type": "text", "text": "560.00", "bold": true, "sizeMM": 3}
+      ]
+    }
+  ]
+}

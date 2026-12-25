@@ -2,21 +2,28 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
+	"log"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/hmmdlthf/trayspool/escpos"
+	"github.com/hmmdlthf/trayspool/label"
+	"github.com/hmmdlthf/trayspool/labelcmd"
+	"github.com/hmmdlthf/trayspool/models"
 	"github.com/hmmdlthf/trayspool/protocol"
 	"github.com/hmmdlthf/trayspool/queue"
 	"github.com/hmmdlthf/trayspool/receipt"
 	"github.com/hmmdlthf/trayspool/render"
+	"github.com/hmmdlthf/trayspool/simulate"
 	"github.com/hmmdlthf/trayspool/store"
 )
 
@@ -51,6 +58,8 @@ type Dispatcher struct {
 	Shaper      *render.Shaper
 	Pick        PickPrinter
 	PickTimeout time.Duration // DefaultPickTimeout when zero
+	// Drivers gives each printer's driver name, to recognise its model; may be nil.
+	Drivers func() (map[string]string, error)
 
 	pickMu sync.Mutex // one role question at a time
 }
@@ -62,10 +71,26 @@ func (d *Dispatcher) Printers() ([]protocol.PrinterInfo, error) {
 		return nil, err
 	}
 	roles := d.Store.RoleMap()
+	var drivers map[string]string
+	if d.Drivers != nil {
+		if drivers, err = d.Drivers(); err != nil {
+			log.Printf("job: listing printer drivers: %v", err) // only the suggestions suffer
+		}
+	}
 	for i := range list {
+		list[i].Driver = drivers[list[i].Name]
 		if rp, ok := d.Store.Receipt(list[i].Name); ok {
 			list[i].Receipt = true
 			list[i].RollMM = rp.RollMM
+			list[i].Model = rp.Model
+			list[i].Dots = rp.Dots
+		} else if lp, ok := d.Store.Label(list[i].Name); ok {
+			list[i].Label = true
+			list[i].Model = lp.Model
+			list[i].LabelSettings = protocol.LabelSettings{Density: lp.Density, Speed: lp.Speed,
+				OffsetXMM: lp.OffsetX, OffsetYMM: lp.OffsetY, UpsideDown: lp.Upside}
+		} else if m, ok := models.Suggest(list[i].Name, list[i].Driver); ok {
+			list[i].SuggestModel = m.ID
 		}
 		list[i].Roles = nil
 		for role, printer := range roles {
@@ -104,6 +129,8 @@ func (d *Dispatcher) Print(ctx context.Context, origin string, m protocol.Print)
 	switch m.Kind {
 	case protocol.KindReceipt:
 		return d.printReceipt(ctx, printer, doc, m)
+	case protocol.KindLabel:
+		return d.printLabels(ctx, printer, doc, m, copies)
 	case protocol.KindPDF:
 		b, err := decodeBase64(m.Data)
 		if err != nil {
@@ -161,11 +188,15 @@ func (d *Dispatcher) printReceipt(ctx context.Context, printer, doc string, m pr
 	}
 	copies := max(rd.Copies, 1)
 	if rp, ok := d.Store.Receipt(printer); ok {
-		page, err := d.Shaper.Render(rd, render.DotsFor(rp.RollMM))
+		to, err := rp.Setup()
+		if err != nil {
+			return err
+		}
+		page, err := d.Shaper.RenderDPI(rd, to.Dots, to.DPI)
 		if err != nil {
 			return fmt.Errorf("drawing receipt: %w", err)
 		}
-		b := escpos.Encode(page)
+		b := escpos.EncodeFor(page, to)
 		for range copies {
 			if err := d.Spooler.PrintRaw(ctx, printer, doc, b); err != nil {
 				return err
@@ -180,6 +211,189 @@ func (d *Dispatcher) printReceipt(ctx context.Context, printer, doc string, m pr
 	o := m.Options
 	o.Copies = copies
 	return d.Spooler.PrintImage(ctx, printer, doc, page.Img, o)
+}
+
+func (d *Dispatcher) printLabels(ctx context.Context, printer, doc string, m protocol.Print, copies int) error {
+	ld, err := label.Parse(m.Data)
+	if err != nil {
+		return fmt.Errorf("label is not valid: %w", err)
+	}
+	// Without the model the driver would decide the label's size, and labels would be wasted.
+	lp, ok := d.Store.Label(printer)
+	if !ok {
+		return fmt.Errorf("printer %q is not set up as a label printer: choose its model first", printer)
+	}
+	to, err := lp.Setup()
+	if err != nil {
+		return err
+	}
+	rows, _, err := d.Shaper.RenderLabels(ld, to.DPI)
+	if err != nil {
+		return fmt.Errorf("drawing labels: %w", err)
+	}
+	b, err := labelcmd.Encode(ld, rows, to)
+	if err != nil {
+		return err
+	}
+	for range copies {
+		if err := d.Spooler.PrintRaw(ctx, printer, doc, b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Setup sets a printer up as p says, for a website or the app.
+func (d *Dispatcher) Setup(p protocol.PrinterSetup) error {
+	printers, err := d.Spooler.Printers()
+	if err != nil {
+		return fmt.Errorf("listing printers: %w", err)
+	}
+	if !slices.ContainsFunc(printers, func(q protocol.PrinterInfo) bool { return q.Name == p.Name }) {
+		return fmt.Errorf("printer %q is not installed", p.Name)
+	}
+	if p.Roles != nil {
+		for _, r := range *p.Roles {
+			if !slices.Contains(protocol.Roles, r) {
+				return fmt.Errorf("%q is not a role", r)
+			}
+		}
+	}
+	m, ok := models.Find(p.Model)
+	switch {
+	case p.Model == "":
+		if err = d.Store.UnsetReceipt(p.Name); err == nil {
+			err = d.Store.UnsetLabel(p.Name)
+		}
+	case !ok:
+		err = fmt.Errorf("%q is not a printer model", p.Model)
+	case m.Kind == models.KindLabel:
+		err = d.Store.SetLabel(store.LabelPrinter{Name: p.Name, Model: p.Model, Density: p.Density, Speed: p.Speed,
+			OffsetX: p.OffsetXMM, OffsetY: p.OffsetYMM, Upside: p.UpsideDown})
+	default:
+		roll := p.RollMM
+		if roll == 0 {
+			rolls := m.RollMMs()
+			roll = rolls[len(rolls)-1]
+		}
+		err = d.Store.SetReceipt(store.ReceiptPrinter{Name: p.Name, RollMM: roll, Model: p.Model, Dots: p.Dots})
+	}
+	if err != nil || p.Roles == nil {
+		return err
+	}
+	return d.setRoles(p.Name, *p.Roles)
+}
+
+// setRoles makes printer serve exactly roles.
+func (d *Dispatcher) setRoles(printer string, roles []string) error {
+	now := d.Store.RoleMap()
+	for _, r := range protocol.Roles {
+		var err error
+		if slices.Contains(roles, r) {
+			if now[r] != printer {
+				err = d.Store.SetRolePrinter(r, printer)
+			}
+		} else if now[r] == printer {
+			err = d.Store.UnsetRole(r)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Limits of one preview, so it stays quick and small.
+const (
+	maxPreviewSheets = 20
+	maxPreviewLabels = 200 // labels drawn, in rows
+)
+
+// Preview draws what a print would look like, by encoding it for the printer and reading the
+// commands back. Nothing is printed, and nobody is asked which printer to use.
+func (d *Dispatcher) Preview(p protocol.Preview) (protocol.PreviewResult, error) {
+	out := protocol.PreviewResult{Type: protocol.TypePreview, ID: p.ID, Sheets: []protocol.PreviewSheet{}}
+	name := p.Printer.Name
+	if p.Printer.Role != "" {
+		name, _ = d.Store.RolePrinter(p.Printer.Role)
+	}
+	var res simulate.Result
+	switch p.Kind {
+	case protocol.KindReceipt:
+		rp := store.ReceiptPrinter{Model: p.Model, RollMM: p.RollMM, Dots: p.Dots}
+		if p.Model == "" {
+			if saved, ok := d.Store.Receipt(name); ok {
+				rp = saved
+			}
+		}
+		if rp.RollMM == 0 {
+			rp.RollMM = 80
+			if m, ok := models.Find(rp.Model); ok && len(m.RollMMs()) > 0 {
+				rp.RollMM = slices.Max(m.RollMMs())
+			}
+		}
+		to, err := rp.Setup()
+		if err != nil {
+			return out, err
+		}
+		rd, err := receipt.Parse(p.Data)
+		if err != nil {
+			return out, err
+		}
+		page, err := d.Shaper.RenderDPI(rd, to.Dots, to.DPI)
+		if err != nil {
+			return out, err
+		}
+		if res, err = simulate.ESCPOS(escpos.EncodeFor(page, to), to); err != nil {
+			return out, err
+		}
+	case protocol.KindLabel:
+		lp := store.LabelPrinter{Model: p.Model}
+		if p.Model == "" {
+			lp.Model = "generic-label-tspl"
+			if saved, ok := d.Store.Label(name); ok {
+				lp.Model = saved.Model
+			}
+		}
+		to, err := lp.Setup() // without the saved offset: that corrects the printer, not the picture
+		if err != nil {
+			return out, err
+		}
+		ld, err := label.Parse(p.Data)
+		if err != nil {
+			return out, err
+		}
+		if len(ld.Labels) > maxPreviewLabels {
+			ld.Labels = ld.Labels[:maxPreviewLabels]
+		}
+		rows, warnings, err := d.Shaper.RenderLabels(ld, to.DPI)
+		if err != nil {
+			return out, err
+		}
+		if len(rows) > maxPreviewSheets {
+			out.More = len(rows) - maxPreviewSheets
+			rows = rows[:maxPreviewSheets]
+		}
+		b, err := labelcmd.Encode(ld, rows, to)
+		if err != nil {
+			return out, err
+		}
+		if res, err = simulate.Label(b, to); err != nil {
+			return out, err
+		}
+		res.Warnings = append(res.Warnings, warnings...)
+	default:
+		return out, fmt.Errorf("a preview is of a receipt or a label, not %q", p.Kind)
+	}
+	out.Drawer, out.Warnings = res.Drawer, res.Warnings
+	for _, s := range res.Sheets {
+		var b bytes.Buffer
+		if err := png.Encode(&b, s.Img); err != nil {
+			return out, err
+		}
+		out.Sheets = append(out.Sheets, protocol.PreviewSheet{PNG: b.Bytes(), WidthMM: s.WidthMM, HeightMM: s.HeightMM, Copies: s.Copies})
+	}
+	return out, nil
 }
 
 // resolve turns a target into the name of an installed printer.

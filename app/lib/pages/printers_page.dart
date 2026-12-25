@@ -1,9 +1,8 @@
-/// Printers: each printer, which are receipt printers, test prints, receipt previews, and the
-/// printer for each kind of job.
+/// Printers: each printer and its model, test prints, previews, and the printer for each kind of
+/// job.
 library;
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -30,6 +29,7 @@ class PrintersPage extends StatefulWidget {
 class _PrintersPageState extends State<PrintersPage> {
   List<Map<String, dynamic>> _printers = const [];
   Map<String, String> _roleMap = const {};
+  List<Map<String, dynamic>> _models = const [];
   bool _loaded = false;
   String? _loadError;
   // Printers whose test print is on its way; their Test print button is off until it ends.
@@ -57,6 +57,7 @@ class _PrintersPageState extends State<PrintersPage> {
       final results = await Future.wait([
         _core.call('printers'),
         _core.call('roles'),
+        if (_models.isEmpty) _core.call('models'),
       ]);
       if (!mounted) return;
       setState(() {
@@ -67,6 +68,12 @@ class _PrintersPageState extends State<PrintersPage> {
         _roleMap = ((results[1] as Map?) ?? const {}).map(
           (k, v) => MapEntry(k as String, v as String? ?? ''),
         );
+        if (results.length > 2) {
+          _models = [
+            for (final m in (results[2] as List?) ?? const [])
+              (m as Map).cast<String, dynamic>(),
+          ];
+        }
         _loaded = true;
         _loadError = null;
       });
@@ -95,11 +102,20 @@ class _PrintersPageState extends State<PrintersPage> {
     await _load();
   }
 
-  Future<void> _setReceipt(Map<String, dynamic> p, bool on) {
-    final name = p['name'] as String;
-    if (!on) return _change('unsetReceipt', {'name': name}, name);
-    return _change('setReceipt', {'name': name, 'rollMM': _rollOf(p)}, name);
+  Map<String, dynamic>? _model(String id) {
+    for (final m in _models) {
+      if (m['id'] == id) return m;
+    }
+    return null;
   }
+
+  /// Sets [p] up as [model]; '' makes it an ordinary printer again.
+  Future<void> _setup(Map<String, dynamic> p, String model, {int? rollMM}) =>
+      _change('setup', {
+        'name': p['name'],
+        'model': model,
+        'rollMM': ?rollMM,
+      }, p['name'] as String);
 
   Future<void> _testPrint(String name) async {
     if (!_testing.add(name)) return;
@@ -115,23 +131,52 @@ class _PrintersPageState extends State<PrintersPage> {
     }
   }
 
-  Future<void> _preview(int rollMM) async {
-    final Uint8List png;
+  Future<void> _preview(Map<String, dynamic> p) async {
+    final Map<String, dynamic> r;
     try {
-      final r = (await _core.call('previewReceipt', {'rollMM': rollMM}) as Map)
-          .cast<String, dynamic>();
-      png = base64Decode(r['png'] as String);
+      r = (await _core.call('preview', {
+        'kind': p['label'] == true ? 'label' : 'receipt',
+        'printer': {'name': p['name']},
+      }) as Map).cast<String, dynamic>();
     } on CoreException catch (e) {
       if (mounted) _say("TraySpool can't draw the preview: ${e.message}");
       return;
     }
     if (!mounted) return;
+    final sheets = [
+      for (final s in (r['sheets'] as List?) ?? const [])
+        (s as Map).cast<String, dynamic>(),
+    ];
+    final warnings = (r['warnings'] as List?)?.cast<String>() ?? const [];
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Receipt preview, $rollMM mm roll'),
+        title: Text('Preview: ${p['name']}'),
         content: SingleChildScrollView(
-          child: Image.memory(png, filterQuality: FilterQuality.none),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final w in warnings)
+                Text(
+                  w,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              for (final s in sheets) ...[
+                Text('${_mm(s['widthMM'])} x ${_mm(s['heightMM'])} mm'),
+                const SizedBox(height: 4),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Theme.of(context).dividerColor),
+                  ),
+                  child: Image.memory(
+                    base64Decode(s['png'] as String),
+                    filterQuality: FilterQuality.none,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -183,8 +228,16 @@ class _PrintersPageState extends State<PrintersPage> {
     final theme = Theme.of(context);
     final name = p['name'] as String;
     final receipt = p['receipt'] as bool? ?? false;
+    final set = receipt || p['label'] == true;
+    final suggested = _model(p['suggestModel'] as String? ?? '');
+    var id = p['model'] as String? ?? '';
+    // Printers set up before there were models.
+    if (receipt && id.isEmpty) id = 'generic-80mm';
+    final rolls = [
+      for (final k in ((_model(id)?['rolls'] as Map?) ?? const {}).keys)
+        int.parse(k as String),
+    ]..sort();
     final driver = p['driver'] as String? ?? '';
-    final roll = _rollOf(p);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -203,34 +256,62 @@ class _PrintersPageState extends State<PrintersPage> {
             ),
             if (driver.isNotEmpty)
               Text(driver, style: theme.textTheme.bodySmall),
-            if (p['suggestReceipt'] == true && !receipt)
+            if (suggested != null && !set)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  'Looks like a receipt printer',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                  ),
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Looks like: ${_modelName(suggested)}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _setup(p, suggested['id'] as String),
+                      child: const Text('Use it'),
+                    ),
+                  ],
                 ),
               ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Receipt printer'),
-              value: receipt,
-              onChanged: (on) => _setReceipt(p, on),
+            const SizedBox(height: 12),
+            DropdownMenu<String>(
+              // A new key when the model changes, so the field shows it.
+              key: ValueKey('model-$name-$id-${_models.length}'),
+              label: const Text('Model'),
+              width: 420,
+              menuHeight: 400,
+              enableFilter: true,
+              requestFocusOnTap: true,
+              initialSelection: set ? id : '',
+              dropdownMenuEntries: [
+                const DropdownMenuEntry(
+                  value: '',
+                  label: 'Ordinary printer (A4, Letter)',
+                ),
+                for (final m in _models)
+                  DropdownMenuEntry(
+                    value: m['id'] as String,
+                    label: _modelName(m),
+                  ),
+              ],
+              onSelected: (m) {
+                if (m != null && m != (set ? id : '')) _setup(p, m);
+              },
             ),
-            if (receipt)
+            if (receipt && rolls.length > 1) ...[
+              const SizedBox(height: 8),
               SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(value: 58, label: Text('58 mm')),
-                  ButtonSegment(value: 80, label: Text('80 mm')),
+                segments: [
+                  for (final mm in rolls)
+                    ButtonSegment(value: mm, label: Text('$mm mm')),
                 ],
-                selected: {roll},
-                onSelectionChanged: (s) => _change('setReceipt', {
-                  'name': name,
-                  'rollMM': s.first,
-                }, name),
+                selected: {p['rollMM'] as int? ?? rolls.last},
+                onSelectionChanged: (s) => _setup(p, id, rollMM: s.first),
               ),
+            ],
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
@@ -241,9 +322,9 @@ class _PrintersPageState extends State<PrintersPage> {
                       : () => _testPrint(name),
                   child: const Text('Test print'),
                 ),
-                if (receipt)
+                if (set)
                   OutlinedButton(
-                    onPressed: () => _preview(roll),
+                    onPressed: () => _preview(p),
                     child: const Text('Preview'),
                   ),
               ],
@@ -303,11 +384,8 @@ class _PrintersPageState extends State<PrintersPage> {
   }
 }
 
-/// The roll width to show or set for [p]: its own, else the suggested one, else 80 mm.
-int _rollOf(Map<String, dynamic> p) {
-  for (final k in ['rollMM', 'suggestRollMM']) {
-    final v = p[k] as int? ?? 0;
-    if (v == 58 || v == 80) return v;
-  }
-  return 80;
-}
+String _modelName(Map<String, dynamic> m) => m['vendor'] == 'Generic'
+    ? 'Other: ${m['name']}'
+    : '${m['vendor']} ${m['name']}';
+
+String _mm(Object? v) => (v as num).toStringAsFixed(v % 1 == 0 ? 0 : 1);

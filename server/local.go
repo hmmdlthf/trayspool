@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/hmmdlthf/trayspool/models"
 	"github.com/hmmdlthf/trayspool/protocol"
 	"github.com/hmmdlthf/trayspool/queue"
 	"github.com/hmmdlthf/trayspool/store"
@@ -48,6 +50,7 @@ const (
 	CodeBadRequest    = "bad_request"
 	CodeQueueError    = "queue_error"
 	CodePrintersError = "printers_error"
+	CodeSetupError    = "setup_error"
 )
 
 // Approver asks the user whether a site may use the bridge.
@@ -60,6 +63,8 @@ type Local struct {
 	Store         *store.Store
 	Queue         *queue.Queue
 	Printers      func() ([]protocol.PrinterInfo, error)
+	Setup         func(protocol.PrinterSetup) error                      // nil: printer.setup is refused
+	Preview       func(protocol.Preview) (protocol.PreviewResult, error) // nil: previews fail
 	Approver      Approver
 	BridgeVersion string
 	AskTimeout    time.Duration // DefaultAskTimeout when zero
@@ -285,7 +290,7 @@ func (l *Local) ask(origin string, p *pendingAsk) {
 // run serves one accepted connection until it closes.
 func (l *Local) run(ws *websocket.Conn, origin string) {
 	c := &conn{ws: ws, send: make(chan []byte, sendBuffer)}
-	c.send <- mustJSON(protocol.Hello{Type: protocol.TypeHello, Version: protocol.Version, Bridge: l.BridgeVersion})
+	c.send <- mustJSON(protocol.Hello{Type: protocol.TypeHello, Version: protocol.Version, Bridge: l.BridgeVersion, Features: protocol.Features})
 
 	l.mu.Lock()
 	if l.conns == nil {
@@ -427,24 +432,48 @@ func (l *Local) handle(c *conn, origin string, b []byte) bool {
 		l.fail(c, origin, CodeBadRequest, "message is not a JSON object with a type: "+err.Error())
 		return true
 	}
-	if (env.Type == protocol.TypePrintersList || env.Type == protocol.TypePrint) &&
-		l.Store.Site(origin).Decision != store.Allowed {
+	if slices.Contains([]string{protocol.TypePrintersList, protocol.TypePrint, protocol.TypeModelsList,
+		protocol.TypePrinterSetup, protocol.TypePreview}, env.Type) && l.Store.Site(origin).Decision != store.Allowed {
 		return false
 	}
 	switch env.Type {
 	case protocol.TypePrintersList:
-		list := []protocol.PrinterInfo{}
-		if l.Printers != nil {
-			got, err := l.Printers()
-			if err != nil {
-				l.fail(c, origin, CodePrintersError, err.Error())
-				return true
-			}
-			if got != nil {
-				list = got
-			}
+		l.sendPrinters(c, origin)
+	case protocol.TypeModelsList:
+		l.reply(c, origin, struct {
+			Type   string         `json:"type"`
+			Models []models.Model `json:"models"`
+		}{protocol.TypeModels, models.All()})
+	case protocol.TypePrinterSetup:
+		var m protocol.PrinterSetup
+		if err := json.Unmarshal(env.Raw, &m); err != nil {
+			l.fail(c, origin, CodeBadRequest, "printer.setup message is not valid: "+err.Error())
+			return true
 		}
-		l.reply(c, origin, protocol.Printers{Type: protocol.TypePrinters, Printers: list})
+		if l.Setup == nil {
+			l.fail(c, origin, CodeSetupError, "printers cannot be set up here")
+			return true
+		}
+		if err := l.Setup(m); err != nil {
+			l.fail(c, origin, CodeSetupError, err.Error())
+			return true
+		}
+		l.sendPrinters(c, origin)
+	case protocol.TypePreview:
+		var m protocol.Preview
+		if err := json.Unmarshal(env.Raw, &m); err != nil {
+			l.fail(c, origin, CodeBadRequest, "preview message is not valid: "+err.Error())
+			return true
+		}
+		res, err := protocol.PreviewResult{}, errors.New("previews are not available")
+		if l.Preview != nil {
+			res, err = l.Preview(m)
+		}
+		if err != nil {
+			res = protocol.PreviewResult{Sheets: []protocol.PreviewSheet{}, Error: err.Error()}
+		}
+		res.Type, res.ID = protocol.TypePreview, m.ID
+		l.reply(c, origin, res)
 	case protocol.TypePrint:
 		var m protocol.Print
 		if err := json.Unmarshal(env.Raw, &m); err != nil {
@@ -485,6 +514,21 @@ func (l *Local) handle(c *conn, origin string, b []byte) bool {
 		l.fail(c, origin, CodeBadRequest, fmt.Sprintf("unknown message type %q", env.Type))
 	}
 	return true
+}
+
+func (l *Local) sendPrinters(c *conn, origin string) {
+	list := []protocol.PrinterInfo{}
+	if l.Printers != nil {
+		got, err := l.Printers()
+		if err != nil {
+			l.fail(c, origin, CodePrintersError, err.Error())
+			return
+		}
+		if got != nil {
+			list = got
+		}
+	}
+	l.reply(c, origin, protocol.Printers{Type: protocol.TypePrinters, Printers: list})
 }
 
 func mustJSON(v any) []byte {

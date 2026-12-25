@@ -1,24 +1,14 @@
 package host
 
-import "strings"
-
-// receiptHints are words in a printer's name or driver that mark a thermal receipt printer.
-var receiptHints = []string{"pos", "receipt", "thermal", "tm-", "tsp", "rp-", "xp-", "80mm", "58mm"}
+import "github.com/hmmdlthf/trayspool/models"
 
 // SuggestReceipt guesses from a printer's name and driver whether it is a receipt printer, and
-// its roll: 58 mm when either contains "58", otherwise 80 mm.
+// its roll in millimetres.
 func SuggestReceipt(name, driver string) (bool, int) {
-	s := strings.ToLower(name + "\x00" + driver)
-	receipt := false
-	for _, w := range receiptHints {
-		if strings.Contains(s, w) {
-			receipt = true
-			break
-		}
+	m, ok := models.Suggest(name, driver)
+	if !ok || m.Kind != models.KindReceipt {
+		return false, 80
 	}
-	roll := 80
-	if strings.Contains(s, "58") {
-		roll = 58
-	}
-	return receipt, roll
+	rolls := m.RollMMs()
+	return true, rolls[len(rolls)-1]
 }

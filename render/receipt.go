@@ -19,15 +19,31 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
-const (
-	dotsPerMM = 8  // 203 dpi
-	lineDots  = 24 // height of a size-1 text line
-	fontPx    = 20 // font size of a size-1 line: ascent and descent fit in lineDots
-	baseline  = 18 // baseline of a size-1 line, measured from its top
-	dividerH  = 2
-	maxBarMod = 3  // widest bar module, in dots
-	defBarH   = 64 // barcode height when the block gives none
-)
+// units are the sizes of a receipt in dots. They follow the printer's resolution, so the same
+// receipt has the same size in millimetres on every printer.
+type units struct {
+	perMM    float64
+	line     int // height of a size-1 text line
+	font     int // font size of a size-1 line: ascent and descent fit in line
+	baseline int // baseline of a size-1 line, measured from its top
+	divider  int
+	barMod   int // widest bar module
+	barH     int // barcode height when the block gives none
+	scale    float64
+}
+
+// BaseDPI is the resolution of most receipt printers, and of every size given in dots.
+const BaseDPI = 203
+
+func unitsFor(dpi int) units {
+	if dpi <= 0 || dpi == BaseDPI {
+		return units{perMM: 8, line: 24, font: 20, baseline: 18, divider: 2, barMod: 3, barH: 64, scale: 1}
+	}
+	f := float64(dpi) / BaseDPI
+	n := func(v float64) int { return max(1, int(math.Round(v*f))) }
+	return units{perMM: float64(dpi) / 25.4, line: n(24), font: n(20), baseline: n(18), divider: n(2),
+		barMod: n(3), barH: n(64), scale: f}
+}
 
 // Limits that keep a receipt from making the bridge use unbounded memory.
 const (
@@ -76,8 +92,16 @@ type layoutItem struct {
 // Render lays the receipt out at widthDots wide and draws it. The image is
 // exactly as tall as the content plus the bottom margin. A receipt taller than
 // MaxPageDots is an error, found during layout, before anything is drawn.
+//
+// It draws for a printer of BaseDPI; RenderDPI draws for any other.
 func (s *Shaper) Render(d receipt.Doc, widthDots int) (Page, error) {
-	margin := int(math.Round(d.MarginMM * dotsPerMM))
+	return s.RenderDPI(d, widthDots, BaseDPI)
+}
+
+// RenderDPI is Render for a printer of the given resolution.
+func (s *Shaper) RenderDPI(d receipt.Doc, widthDots, dpi int) (Page, error) {
+	u := unitsFor(dpi)
+	margin := int(math.Round(d.MarginMM * u.perMM))
 	inner := widthDots - 2*margin
 	if inner < 1 {
 		return Page{}, fmt.Errorf("render: margins of %d dots leave no room on a %d dot roll", margin, widthDots)
@@ -95,17 +119,17 @@ func (s *Shaper) Render(d receipt.Doc, widthDots int) (Page, error) {
 		var err error
 		switch b.Type {
 		case "text":
-			it = s.layoutText(b, margin, inner)
+			it = s.layoutText(b, u, margin, inner)
 		case "row":
-			it = s.layoutRow(b, margin, inner)
+			it = s.layoutRow(b, u, margin, inner)
 		case "divider":
-			it = layoutDivider(margin, inner)
+			it = layoutDivider(u, margin, inner)
 		case "space":
-			it = layoutItem{h: b.Lines * lineDots}
+			it = layoutItem{h: b.Lines * u.line}
 		case "image":
 			it, err = layoutImage(b, margin, inner)
 		case "barcode":
-			it, err = layoutBarcode(b, margin, inner)
+			it, err = layoutBarcode(b, u, margin, inner)
 		case "qr":
 			it, err = layoutQR(b, margin, inner)
 		case "cut":
@@ -167,27 +191,27 @@ func alignedX(align string, x0, avail, w int) int {
 	return x0
 }
 
-// drawLines paints lines of text (each lineH tall) into the box at x0,
-// top y, width avail.
-func (s *Shaper) drawLines(dst *image.Gray, lines [][]Run, align string, x0, y, avail, size int) {
+// drawLines paints lines of text (each lineH tall, its baseline base below its top) into the box
+// at x0, top y, width avail.
+func (s *Shaper) drawLines(dst *image.Gray, lines [][]Run, align string, x0, y, avail, lineH, base int) {
 	for i, l := range lines {
 		x := alignedX(align, x0, avail, Width(l))
-		s.draw(dst, l, x, y+i*lineDots*size+baseline*size)
+		s.draw(dst, l, x, y+i*lineH+base)
 	}
 }
 
-func (s *Shaper) layoutText(b receipt.Block, margin, inner int) layoutItem {
+func (s *Shaper) layoutText(b receipt.Block, u units, margin, inner int) layoutItem {
 	size := max(b.Size, 1)
-	lines := s.wrapLines(b.Text, fontPx*size, b.Bold, inner)
+	lines := s.wrapLines(b.Text, u.font*size, b.Bold, inner)
 	return layoutItem{
-		h: len(lines) * lineDots * size,
+		h: len(lines) * u.line * size,
 		draw: func(dst *image.Gray, y int) {
-			s.drawLines(dst, lines, b.Align, margin, y, inner, size)
+			s.drawLines(dst, lines, b.Align, margin, y, inner, u.line*size, u.baseline*size)
 		},
 	}
 }
 
-func (s *Shaper) layoutRow(b receipt.Block, margin, inner int) layoutItem {
+func (s *Shaper) layoutRow(b receipt.Block, u units, margin, inner int) layoutItem {
 	size := max(b.Size, 1)
 	total := 0
 	for _, c := range b.Columns {
@@ -206,22 +230,22 @@ func (s *Shaper) layoutRow(b receipt.Block, margin, inner int) layoutItem {
 		share += max(c.Width, 1)
 		end := inner * share / total
 		cells[i] = cell{x: margin + start, width: end - start, align: c.Align}
-		cells[i].lines = s.wrapLines(c.Text, fontPx*size, b.Bold || c.Bold, end-start)
+		cells[i].lines = s.wrapLines(c.Text, u.font*size, b.Bold || c.Bold, end-start)
 		rows = max(rows, len(cells[i].lines))
 	}
 	return layoutItem{
-		h: rows * lineDots * size,
+		h: rows * u.line * size,
 		draw: func(dst *image.Gray, y int) {
 			for _, c := range cells {
-				s.drawLines(dst, c.lines, c.align, c.x, y, c.width, size)
+				s.drawLines(dst, c.lines, c.align, c.x, y, c.width, u.line*size, u.baseline*size)
 			}
 		},
 	}
 }
 
-func layoutDivider(margin, inner int) layoutItem {
-	return layoutItem{h: dividerH, draw: func(dst *image.Gray, y int) {
-		fillBlack(dst, image.Rect(margin, y, margin+inner, y+dividerH))
+func layoutDivider(u units, margin, inner int) layoutItem {
+	return layoutItem{h: u.divider, draw: func(dst *image.Gray, y int) {
+		fillBlack(dst, image.Rect(margin, y, margin+inner, y+u.divider))
 	}}
 }
 
@@ -305,44 +329,62 @@ func blit(dst *image.Gray, src *image.Gray, x, y int) {
 	}
 }
 
-func layoutBarcode(b receipt.Block, margin, inner int) (layoutItem, error) {
-	var code barcode.Barcode
-	var err error
-	switch b.Symbology {
+// encodeBars encodes a barcode; quiet is the empty space a scanner needs on each side, in modules.
+func encodeBars(symbology, value string) (code barcode.Barcode, quiet int, err error) {
+	switch symbology {
 	case "code128":
-		code, err = code128.Encode(b.Value)
+		code, err = code128.Encode(value)
+		return code, 10, err
 	case "ean13":
-		code, err = ean.Encode(b.Value)
-	default:
-		err = fmt.Errorf("symbology %q", b.Symbology)
+		code, err = ean.Encode(value)
+		if err == nil && len(value) != 12 && len(value) != 13 {
+			err = fmt.Errorf("%q is not 13 digits", value)
+		}
+		return code, 11, err
+	case "ean8":
+		code, err = ean.Encode(value)
+		if err == nil && len(value) != 7 && len(value) != 8 {
+			err = fmt.Errorf("%q is not 8 digits", value)
+		}
+		return code, 7, err
+	case "upca":
+		if len(value) != 11 && len(value) != 12 {
+			return nil, 0, fmt.Errorf("%q is not 12 digits", value)
+		}
+		code, err = ean.Encode("0" + value) // the same bars
+		return code, 11, err
 	}
+	return nil, 0, fmt.Errorf("symbology %q", symbology)
+}
+
+// drawBars paints a barcode mod dots a module and h dots tall with its top-left at (x, y).
+func drawBars(dst *image.Gray, code barcode.Barcode, mod, h, x, y int) {
+	b := code.Bounds()
+	for i := 0; i < b.Dx(); i++ {
+		if r, _, _, _ := code.At(b.Min.X+i, b.Min.Y).RGBA(); r < 0x8000 {
+			fillBlack(dst, image.Rect(x+i*mod, y, x+(i+1)*mod, y+h))
+		}
+	}
+}
+
+func layoutBarcode(b receipt.Block, u units, margin, inner int) (layoutItem, error) {
+	code, quiet, err := encodeBars(b.Symbology, b.Value)
 	if err != nil {
 		return layoutItem{}, fmt.Errorf("barcode: %w", err)
 	}
 	modules := code.Bounds().Dx()
-	mod := min(inner/modules, maxBarMod)
+	// The margins count towards the quiet space, so a long code keeps bars as wide as they can be.
+	mod := min(inner/modules, (inner+2*margin)/(modules+2*quiet), u.barMod)
 	if mod < 1 {
 		return layoutItem{}, fmt.Errorf("barcode: %d modules do not fit %d dots", modules, inner)
 	}
-	h := b.Height
-	if h <= 0 {
-		h = defBarH
+	h := u.barH
+	if b.Height > 0 {
+		h = max(1, int(math.Round(float64(b.Height)*u.scale)))
 	}
-	scaled, err := barcode.Scale(code, modules*mod, h)
-	if err != nil {
-		return layoutItem{}, fmt.Errorf("barcode: %w", err)
-	}
-	w := scaled.Bounds().Dx()
+	w := modules * mod
 	return layoutItem{h: h, draw: func(dst *image.Gray, y int) {
-		x0 := margin + (inner-w)/2
-		for sy := 0; sy < h; sy++ {
-			for sx := 0; sx < w; sx++ {
-				r, _, _, _ := scaled.At(sx, sy).RGBA()
-				if r < 0x8000 {
-					dst.SetGray(x0+sx, y+sy, color.Gray{0})
-				}
-			}
-		}
+		drawBars(dst, code, mod, h, margin+(inner-w)/2, y)
 	}}, nil
 }
 
