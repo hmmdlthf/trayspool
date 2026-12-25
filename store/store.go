@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/hmmdlthf/trayspool/protocol"
 )
 
 // Decision is the user's answer to "Allow this site?".
@@ -99,26 +99,14 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// normalizeOrigin reduces an origin to scheme://host[:port], lower case,
-// without path, query, trailing slash or default port.
+// normalizeOrigin is protocol.NormalizeOrigin, so the store and the html URL check agree on what
+// "the same origin" means.
 func normalizeOrigin(origin string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(origin))
-	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+	key, err := protocol.NormalizeOrigin(origin)
+	if err != nil {
 		return "", fmt.Errorf("store: invalid origin %q", origin)
 	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	if strings.Contains(host, ":") { // IPv6 literal
-		host = "[" + host + "]"
-	}
-	port := u.Port()
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	if port != "" {
-		host += ":" + port
-	}
-	return scheme + "://" + host, nil
+	return key, nil
 }
 
 // update applies fn to a copy of the settings, writes the copy to disk and
@@ -265,6 +253,11 @@ func (s *Store) RoleMap() map[string]string {
 // SetRolePrinter makes printer serve role.
 func (s *Store) SetRolePrinter(role, printer string) error {
 	return s.update(func(n *data) { n.Roles[role] = printer })
+}
+
+// UnsetRole stops any printer serving role. A role that is not set is not an error.
+func (s *Store) UnsetRole(role string) error {
+	return s.update(func(n *data) { delete(n.Roles, role) })
 }
 
 // Receipt returns the receipt-printer settings for the named printer.

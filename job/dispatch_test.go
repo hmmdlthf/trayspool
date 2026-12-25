@@ -22,12 +22,12 @@ import (
 const receiptJSON = `{"version":"1","rollMM":80,"marginMM":2,"copies":1,"blocks":[{"type":"text","text":"Hello","align":"left","size":1}]}`
 
 type fakeHTML struct {
-	html, url string
-	err       error
+	origin, html, url string
+	err               error
 }
 
-func (f *fakeHTML) RenderPDF(_ context.Context, html, url string, _ protocol.Options) ([]byte, error) {
-	f.html, f.url = html, url
+func (f *fakeHTML) RenderPDF(_ context.Context, origin, html, url string, _ protocol.Options) ([]byte, error) {
+	f.origin, f.html, f.url = origin, html, url
 	return []byte("%PDF-fake"), f.err
 }
 
@@ -181,12 +181,12 @@ func TestHTMLRendersThenPrintsPDF(t *testing.T) {
 	d, sp := setup(t, "HP")
 	h := &fakeHTML{}
 	d.HTML = h
-	err := d.Run(context.Background(), job("html", byName("HP"), json.RawMessage(`{"html":"<p>x</p>","url":"https://a.b"}`), protocol.Options{Copies: 2}))
+	err := d.Run(context.Background(), job("html", byName("HP"), json.RawMessage(`{"url":"https://shop.example/r/1"}`), protocol.Options{Copies: 2}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := sp.Calls()
-	if h.html != "<p>x</p>" || h.url != "https://a.b" || len(c) != 1 || c[0].Method != "PrintPDF" || string(c[0].Bytes) != "%PDF-fake" || c[0].Options.Copies != 2 {
+	if h.origin != "https://shop.example" || h.html != "" || h.url != "https://shop.example/r/1" || len(c) != 1 || c[0].Method != "PrintPDF" || string(c[0].Bytes) != "%PDF-fake" || c[0].Options.Copies != 2 {
 		t.Errorf("html=%+v calls=%+v", h, c)
 	}
 }
@@ -348,5 +348,32 @@ func TestPickTimesOut(t *testing.T) {
 func TestPickTimeoutDefault(t *testing.T) {
 	if DefaultPickTimeout != 60*time.Second {
 		t.Errorf("DefaultPickTimeout = %v", DefaultPickTimeout)
+	}
+}
+
+func TestHTMLOtherOriginURLFailsWithoutRendering(t *testing.T) {
+	d, sp := setup(t, "HP")
+	h := &fakeHTML{}
+	d.HTML = h
+	err := d.Run(context.Background(), job("html", byName("HP"), json.RawMessage(`{"url":"https://other.example/x"}`), protocol.Options{}))
+	if err == nil || h.url != "" || len(sp.Calls()) != 0 {
+		t.Fatalf("err=%v renderer=%+v calls=%d", err, h, len(sp.Calls()))
+	}
+}
+
+func TestPrintSkipsSiteCheck(t *testing.T) {
+	d, sp := setup(t, "HP")
+	if err := d.Store.RemoveSite("https://shop.example"); err != nil {
+		t.Fatal(err)
+	}
+	m := protocol.Print{ID: "t1", Kind: protocol.KindRaw, Printer: byName("HP"), Data: b64([]byte("x"))}
+	if err := d.Print(context.Background(), "https://shop.example", m); err != nil {
+		t.Fatal(err)
+	}
+	if c := sp.Calls(); len(c) != 1 || c[0].Method != "PrintRaw" {
+		t.Fatalf("calls = %+v", c)
+	}
+	if err := d.Run(context.Background(), job("raw", byName("HP"), b64([]byte("x")), protocol.Options{})); err == nil {
+		t.Fatal("Run must still check the site")
 	}
 }

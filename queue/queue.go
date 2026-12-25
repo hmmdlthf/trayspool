@@ -76,6 +76,10 @@ type Queue struct {
 	now    func() time.Time
 	wake   chan struct{}
 
+	// lastCreated is the newest job's Created. Each new job gets a later time, even when the
+	// clock has not moved (Windows' clock is coarse), so a reload keeps the submit order.
+	lastCreated time.Time
+
 	mu       sync.Mutex
 	active   map[string]*Job     // queued or printing, by key
 	pending  []*Job              // queued, in run order
@@ -163,6 +167,7 @@ func New(dir string, run Runner, notify func(origin string, s protocol.JobStatus
 	for _, j := range jobs {
 		q.active[key(j.Origin, j.Msg.ID)] = j
 		q.pending = append(q.pending, j)
+		q.lastCreated = j.Created
 	}
 	return q, nil
 }
@@ -194,11 +199,16 @@ func (q *Queue) Submit(origin string, m protocol.Print) (protocol.JobStatus, err
 		q.mu.Unlock()
 		return protocol.JobStatus{}, ErrFull
 	}
-	j := &Job{Origin: origin, Msg: m, State: protocol.StateQueued, Created: q.now()}
+	created := q.now().Round(0) // wall clock only, as it is saved
+	if !created.After(q.lastCreated) {
+		created = q.lastCreated.Add(time.Nanosecond)
+	}
+	j := &Job{Origin: origin, Msg: m, State: protocol.StateQueued, Created: created}
 	if err := writeFileAtomic(q.jobPath(origin, m.ID), j); err != nil {
 		q.mu.Unlock()
 		return protocol.JobStatus{}, err
 	}
+	q.lastCreated = created
 	q.active[key(origin, m.ID)] = j
 	q.pending = append(q.pending, j)
 	q.outbox = append(q.outbox, event{origin, status(j)})

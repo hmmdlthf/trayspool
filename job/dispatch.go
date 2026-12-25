@@ -34,9 +34,10 @@ type Spooler interface {
 	PrintPDF(ctx context.Context, printer, doc string, pdf []byte, o protocol.Options) error
 }
 
-// HTMLRenderer turns a page, given as HTML or a URL, into a PDF.
+// HTMLRenderer turns a page, given as HTML or a URL, into a PDF. origin is the site that sent the
+// job; relative links in html resolve against it.
 type HTMLRenderer interface {
-	RenderPDF(ctx context.Context, html, url string, o protocol.Options) ([]byte, error)
+	RenderPDF(ctx context.Context, origin, html, url string, o protocol.Options) ([]byte, error)
 }
 
 // PickPrinter asks the user which printer should serve a role.
@@ -83,7 +84,12 @@ func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
 	if d.Store.Site(j.Origin).Decision != store.Allowed {
 		return errors.New("site is not allowed")
 	}
-	m := j.Msg
+	return d.Print(ctx, j.Origin, j.Msg)
+}
+
+// Print prints m for origin: it resolves the printer, then draws and prints by kind. It does not
+// check the site; Run does that. The app uses it directly for a test print.
+func (d *Dispatcher) Print(ctx context.Context, origin string, m protocol.Print) error {
 	printers, err := d.Spooler.Printers()
 	if err != nil {
 		return fmt.Errorf("listing printers: %w", err)
@@ -92,7 +98,7 @@ func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
 	if err != nil {
 		return err
 	}
-	doc := "trayspool " + j.Origin + " " + m.ID
+	doc := "trayspool " + origin + " " + m.ID
 	copies := max(m.Options.Copies, 1)
 
 	switch m.Kind {
@@ -129,6 +135,9 @@ func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
 		if d.HTML == nil {
 			return errors.New("html printing is not available")
 		}
+		if err := protocol.ValidateHTML(origin, m.Data); err != nil {
+			return err
+		}
 		var h struct {
 			HTML string `json:"html"`
 			URL  string `json:"url"`
@@ -136,7 +145,7 @@ func (d *Dispatcher) Run(ctx context.Context, j queue.Job) error {
 		if err := json.Unmarshal(m.Data, &h); err != nil {
 			return fmt.Errorf("html data is not valid: %w", err)
 		}
-		pdf, err := d.HTML.RenderPDF(ctx, h.HTML, h.URL, m.Options)
+		pdf, err := d.HTML.RenderPDF(ctx, origin, h.HTML, h.URL, m.Options)
 		if err != nil {
 			return fmt.Errorf("rendering html: %w", err)
 		}

@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -230,6 +231,38 @@ func TestReloadedJobsRunInCreatedOrderBeforeNew(t *testing.T) {
 		if order[i] != want[i] {
 			t.Fatalf("order = %v, want %v", order, want)
 		}
+	}
+}
+
+// Windows' clock can give jobs submitted close together the same time; they must still come back
+// in the order they were submitted.
+func TestReloadedJobsKeepSubmitOrderWhenTheClockStands(t *testing.T) {
+	dir := t.TempDir()
+	q1, err := New(dir, func(ctx context.Context, j Job) error { return nil }, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	q1.now = func() time.Time { return stopped }
+	for _, id := range []string{"c", "a", "b"} { // worker never started
+		if _, err := q1.Submit("o", msg(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q2, err := New(dir, func(ctx context.Context, j Job) error { return nil }, func(string, protocol.JobStatus) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2.now = func() time.Time { return stopped }
+	if _, err := q2.Submit("o", msg("new")); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, j := range q2.pending {
+		got = append(got, j.Msg.ID)
+	}
+	if want := []string{"c", "a", "b", "new"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
 
@@ -642,6 +675,9 @@ func TestQueueDirectoryIsPrivate(t *testing.T) {
 	fi, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		return // no Unix modes; the folder sits in the user's own %LOCALAPPDATA%
 	}
 	if perm := fi.Mode().Perm(); perm != 0o700 {
 		t.Errorf("jobs directory mode = %o, want 700", perm)
