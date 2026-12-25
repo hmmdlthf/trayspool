@@ -10,7 +10,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trayspool/core/core.dart';
-import 'package:trayspool/core/ffi_core.dart';
 
 const _origin = 'https://shop.example';
 

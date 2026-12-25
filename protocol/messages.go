@@ -21,12 +21,17 @@ const (
 	TypePrint        = "print"
 	TypeJobStatus    = "job.status"
 	TypeError        = "error"
+	TypeModelsList   = "models.list"
+	TypeModels       = "models"
+	TypePrinterSetup = "printer.setup"
+	TypePreview      = "preview"
 )
 
-// Print kinds. pdf, image and raw carry base64 strings in Data; receipt carries the
+// Print kinds. pdf, image and raw carry base64 strings in Data; receipt and label carry the
 // document object; html carries {"html": "...", "url": "..."} (one of them).
 const (
 	KindReceipt = "receipt"
+	KindLabel   = "label"
 	KindPDF     = "pdf"
 	KindImage   = "image"
 	KindHTML    = "html"
@@ -65,7 +70,14 @@ type Hello struct {
 	Type    string `json:"type"`
 	Version string `json:"version"`
 	Bridge  string `json:"bridge"`
+	// Features names what this bridge can do beyond the first release; see Features.
+	Features []string `json:"features,omitempty"`
 }
+
+// Features are the additions to version 1 of the protocol that this package has: "models" is
+// models.list and printer.setup, "labels" is the label print kind, "preview" is preview,
+// "styles" are invert and strike and the size limits of an image.
+var Features = []string{"models", "labels", "preview", "styles"}
 
 // PrintersList asks for the printer list.
 type PrintersList struct {
@@ -79,6 +91,69 @@ type PrinterInfo struct {
 	Receipt bool     `json:"receipt,omitempty"`
 	RollMM  int      `json:"rollMM,omitempty"`
 	Roles   []string `json:"roles,omitempty"`
+	// Label says the user set the printer up as a label printer.
+	Label bool `json:"label,omitempty"`
+	// Model is the printer's model, an id from models.list; Dots replaces the model's line width.
+	Model string `json:"model,omitempty"`
+	Dots  int    `json:"dots,omitempty"`
+	LabelSettings
+	// SuggestModel is the model its name or driver looks like, when it is not set up.
+	SuggestModel string `json:"suggestModel,omitempty"`
+	Driver       string `json:"-"`
+}
+
+// LabelSettings are how a label printer prints; zero leaves the printer's own setting.
+type LabelSettings struct {
+	Density    int     `json:"density,omitempty"`   // darkness, 1 to 15
+	Speed      int     `json:"speed,omitempty"`     // inches a second, 1 to 12
+	OffsetXMM  float64 `json:"offsetXMM,omitempty"` // moves the print right
+	OffsetYMM  float64 `json:"offsetYMM,omitempty"` // moves the print down
+	UpsideDown bool    `json:"upsideDown,omitempty"`
+}
+
+// PrinterSetup sets a printer up: its model, and the roll of a receipt printer. An empty model
+// makes it an ordinary printer again. Roles, when present, are the roles it takes over; it gives up
+// the others. The answer is Printers.
+type PrinterSetup struct {
+	Type   string    `json:"type"`
+	Name   string    `json:"name"`
+	Model  string    `json:"model"`
+	RollMM int       `json:"rollMM,omitempty"`
+	Dots   int       `json:"dots,omitempty"`
+	Roles  *[]string `json:"roles,omitempty"`
+	LabelSettings
+}
+
+// Preview asks for a drawing of what a print would look like on paper. Model draws for a printer
+// that need not be there, and wins over Printer. The answer is PreviewResult.
+type Preview struct {
+	Type    string          `json:"type"`
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind"` // receipt or label
+	Printer Target          `json:"printer"`
+	Model   string          `json:"model,omitempty"`
+	RollMM  int             `json:"rollMM,omitempty"`
+	Dots    int             `json:"dots,omitempty"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// PreviewResult answers Preview. When Error is set there are no sheets.
+type PreviewResult struct {
+	Type     string         `json:"type"`
+	ID       string         `json:"id"`
+	Sheets   []PreviewSheet `json:"sheets"`
+	More     int            `json:"more,omitempty"` // sheets left out
+	Drawer   bool           `json:"drawer,omitempty"`
+	Warnings []string       `json:"warnings,omitempty"`
+	Error    string         `json:"error,omitempty"`
+}
+
+// PreviewSheet is one piece of paper.
+type PreviewSheet struct {
+	PNG      []byte  `json:"png"` // base64
+	WidthMM  float64 `json:"widthMM"`
+	HeightMM float64 `json:"heightMM"`
+	Copies   int     `json:"copies"`
 }
 
 // Printers answers PrintersList.

@@ -1,0 +1,14 @@
+name: trayspool_core
+description: The TraySpool core for Dart. Lets a desktop app print receipts and labels itself, without TraySpool installed.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  ffi: ^2.1.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

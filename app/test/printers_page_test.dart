@@ -17,8 +17,9 @@ Map<String, dynamic> _printer(
   bool receipt = false,
   int rollMM = 0,
   String driver = '',
-  bool suggestReceipt = false,
-  int suggestRollMM = 0,
+  bool label = false,
+  String model = '',
+  String suggestModel = '',
 }) => {
   'name': name,
   'default': isDefault,
@@ -26,9 +27,28 @@ Map<String, dynamic> _printer(
   'rollMM': rollMM,
   'roles': <String>[],
   'driver': driver,
-  'suggestReceipt': suggestReceipt,
-  'suggestRollMM': suggestRollMM,
+  'label': label,
+  'model': model,
+  'suggestModel': suggestModel,
 };
+
+const _models = [
+  {
+    'id': 'generic-80mm',
+    'vendor': 'Generic',
+    'name': '80 mm receipt printer',
+    'kind': 'receipt',
+    'rolls': {'58': 384, '80': 576},
+  },
+  {
+    'id': 'epson-tm-t88v',
+    'vendor': 'Epson',
+    'name': 'TM-T88V',
+    'kind': 'receipt',
+    'rolls': {'80': 512},
+  },
+  {'id': 'tsc-te200', 'vendor': 'TSC', 'name': 'TE200', 'kind': 'label'},
+];
 
 const _noRoles = {'receipt': '', 'kitchen': '', 'label': '', 'document': ''};
 
@@ -60,11 +80,11 @@ void main() {
           _printer(
             'POS-80',
             driver: 'POS-80 Printer',
-            suggestReceipt: true,
-            suggestRollMM: 80,
+            suggestModel: 'generic-80mm',
           ),
         ],
         'roles': _noRoles,
+        'models': _models,
       },
     );
     await _show(tester, core);
@@ -73,63 +93,73 @@ void main() {
     expect(find.text('Default'), findsOneWidget);
     expect(find.text('HP LaserJet'), findsOneWidget);
     expect(find.text('POS-80'), findsWidgets);
-    expect(find.text('Looks like a receipt printer'), findsOneWidget);
+    expect(
+      find.text('Looks like: Other: 80 mm receipt printer'),
+      findsOneWidget,
+    );
   });
 
-  testWidgets(
-    'turning on the receipt switch for POS-80 calls setReceipt with 80 mm',
-    (tester) async {
-      var receipt = false;
-      final core = FakeCore(
-        results: {
-          'printers': (_) => [
-            _printer(
-              'POS-80',
-              receipt: receipt,
-              rollMM: receipt ? 80 : 0,
-              suggestReceipt: true,
-              suggestRollMM: 80,
-            ),
-          ],
-          'roles': _noRoles,
-          'setReceipt': (_) {
-            receipt = true;
-            return null;
-          },
-          'unsetReceipt': (_) {
-            receipt = false;
-            return null;
-          },
+  testWidgets('using the suggested model, then its rolls, then another model', (
+    tester,
+  ) async {
+    var model = '';
+    var roll = 80;
+    final core = FakeCore(
+      results: {
+        'printers': (_) => [
+          _printer(
+            'POS-80',
+            receipt: model.isNotEmpty,
+            rollMM: roll,
+            model: model,
+            suggestModel: 'generic-80mm',
+          ),
+        ],
+        'roles': _noRoles,
+        'models': _models,
+        'setup': (Map<String, dynamic>? p) {
+          model = p!['model'] as String;
+          roll = p['rollMM'] as int? ?? 80;
+          return null;
         },
-      );
-      await _show(tester, core);
+      },
+    );
+    await _show(tester, core);
 
-      expect(find.text('58 mm'), findsNothing);
-      await tester.tap(find.widgetWithText(SwitchListTile, 'Receipt printer'));
-      await tester.pumpAndSettle();
+    expect(find.text('58 mm'), findsNothing);
+    await tester.tap(find.text('Use it'));
+    await tester.pumpAndSettle();
+    expect(_params(core, 'setup'), [
+      {'name': 'POS-80', 'model': 'generic-80mm'},
+    ]);
+    expect(find.textContaining('Looks like'), findsNothing);
 
-      expect(_params(core, 'setReceipt'), [
-        {'name': 'POS-80', 'rollMM': 80},
-      ]);
-      expect(find.text('Looks like a receipt printer'), findsNothing);
-      expect(find.text('58 mm'), findsOneWidget);
-      expect(find.text('80 mm'), findsOneWidget);
+    await tester.tap(find.text('58 mm'));
+    await tester.pumpAndSettle();
+    expect(_params(core, 'setup').last, {
+      'name': 'POS-80',
+      'model': 'generic-80mm',
+      'rollMM': 58,
+    });
 
-      await tester.tap(find.text('58 mm'));
-      await tester.pumpAndSettle();
-      expect(_params(core, 'setReceipt').last, {
-        'name': 'POS-80',
-        'rollMM': 58,
-      });
-
-      await tester.tap(find.widgetWithText(SwitchListTile, 'Receipt printer'));
-      await tester.pumpAndSettle();
-      expect(_params(core, 'unsetReceipt'), [
-        {'name': 'POS-80'},
-      ]);
-      expect(find.text('58 mm'), findsNothing);
-    },
-  );
+    await tester.tap(find.byType(DropdownMenu<String>));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(DropdownMenu<String>),
+        matching: find.byType(TextField),
+      ),
+      't88',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Epson TM-T88V').last);
+    await tester.pumpAndSettle();
+    expect(_params(core, 'setup').last, {
+      'name': 'POS-80',
+      'model': 'epson-tm-t88v',
+    });
+    expect(find.text('58 mm'), findsNothing); // it takes one roll only
+  });
 
   testWidgets('a role dropdown calls setRole', (tester) async {
     final core = FakeCore(
@@ -249,12 +279,20 @@ void main() {
     expect(find.textContaining('Test page sent'), findsNothing);
   });
 
-  testWidgets('Preview shows the image from previewReceipt', (tester) async {
+  testWidgets('Preview shows the paper, its size and the warnings', (
+    tester,
+  ) async {
     final core = FakeCore(
       results: {
         'printers': [_printer('POS-58', receipt: true, rollMM: 58)],
         'roles': _noRoles,
-        'previewReceipt': {'png': _png},
+        'models': _models,
+        'preview': {
+          'sheets': [
+            {'png': _png, 'widthMM': 58, 'heightMM': 91.5, 'copies': 1},
+          ],
+          'warnings': ['the right side is cut off'],
+        },
       },
     );
     await _show(tester, core);
@@ -262,15 +300,19 @@ void main() {
     await tester.tap(find.text('Preview'));
     await tester.pumpAndSettle();
 
-    expect(_params(core, 'previewReceipt'), [
-      {'rollMM': 58},
+    expect(_params(core, 'preview'), [
+      {
+        'kind': 'receipt',
+        'printer': {'name': 'POS-58'},
+      },
     ]);
     final image = tester.widget<Image>(find.byType(Image));
     expect((image.image as MemoryImage).bytes, base64Decode(_png));
-    expect(find.textContaining('58 mm'), findsWidgets);
+    expect(find.text('58 x 91.5 mm'), findsOneWidget);
+    expect(find.text('the right side is cut off'), findsOneWidget);
   });
 
-  testWidgets('Preview is only offered for receipt printers', (tester) async {
+  testWidgets('Preview is not offered for an ordinary printer', (tester) async {
     final core = FakeCore(
       results: {
         'printers': [_printer('Office')],

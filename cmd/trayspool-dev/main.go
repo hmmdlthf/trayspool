@@ -40,15 +40,16 @@ func main() {
 	printers := flag.String("printers", "Receipt58,Office", "comma-separated printer names to offer")
 	receipt := flag.String("receipt", "Receipt58=58", `comma-separated receipt printers as "Name=rollMM" (58 or 80)`)
 	roles := flag.String("role", "receipt=Receipt58", `comma-separated role mappings as "role=Printer"`)
+	setup := flag.String("model", "", `comma-separated printer models as "Name=model-id", e.g. "Label=tsc-te200"`)
 	allow := flag.String("allow", "", "comma-separated origins to store as allowed in -data, e.g. http://localhost:8080")
 	flag.Parse()
 
-	if err := run(*data, *out, *printers, *receipt, *roles, *allow); err != nil {
+	if err := run(*data, *out, *printers, *receipt, *roles, *setup, *allow); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(data, out, printers, receipt, roles, allow string) error {
+func run(data, out, printers, receipt, roles, setup, allow string) error {
 	b, err := trayspool.New(trayspool.Config{
 		DataDir:  data,
 		Spooler:  &job.FileSpooler{Dir: out, Names: split(printers)},
@@ -71,6 +72,15 @@ func run(data, out, printers, receipt, roles, allow string) error {
 	}
 	for _, p := range receipts {
 		if err := st.SetReceipt(p); err != nil {
+			return err
+		}
+	}
+	for _, kv := range split(setup) {
+		name, model, ok := strings.Cut(kv, "=")
+		if !ok {
+			return fmt.Errorf(`-model %q: want "Name=model-id"`, kv)
+		}
+		if err := b.Setup(protocol.PrinterSetup{Name: name, Model: model}); err != nil {
 			return err
 		}
 	}

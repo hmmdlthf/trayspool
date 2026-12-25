@@ -53,6 +53,9 @@ jobs:
       - name: flutter test --tags ffi
         working-directory: app
         run: TRAYSPOOL_CORE_LIB=$PWD/linux/core/libtrayspool_core.so flutter test --tags ffi
+      - name: The core's Dart package, for other apps
+        working-directory: dart/trayspool_core
+        run: dart pub get && dart analyze && TRAYSPOOL_CORE_LIB=$GITHUB_WORKSPACE/app/linux/core/libtrayspool_core.so dart test
 
   windows:
     runs-on: [self-hosted, win-22-prox-vm]

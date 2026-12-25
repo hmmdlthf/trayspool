@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"time"
 
+	"github.com/hmmdlthf/trayspool/models"
 	"github.com/hmmdlthf/trayspool/protocol"
 	"github.com/hmmdlthf/trayspool/store"
 )
@@ -26,6 +26,11 @@ type printerResult struct {
 	Driver         string   `json:"driver"`
 	SuggestReceipt bool     `json:"suggestReceipt"`
 	SuggestRollMM  int      `json:"suggestRollMM"`
+	Label          bool     `json:"label"`
+	Model          string   `json:"model"`
+	Dots           int      `json:"dots"`
+	SuggestModel   string   `json:"suggestModel"`
+	protocol.LabelSettings
 }
 
 type statusAnswer struct {
@@ -86,6 +91,28 @@ func (h *Host) call(method string, raw json.RawMessage) (any, error) {
 		return nil, h.retryStart()
 	case "printers":
 		return h.printers()
+	case "models":
+		return models.All(), nil
+	case "setup":
+		var p protocol.PrinterSetup
+		if err := params(raw, &p); err != nil {
+			return nil, err
+		}
+		b, err := h.current()
+		if err != nil {
+			return nil, err
+		}
+		return nil, b.Setup(p)
+	case "preview":
+		var p protocol.Preview
+		if err := params(raw, &p); err != nil {
+			return nil, err
+		}
+		b, err := h.current()
+		if err != nil {
+			return nil, err
+		}
+		return b.Preview(p)
 	case "setReceipt":
 		var p struct {
 			Name   string `json:"name"`
@@ -282,21 +309,16 @@ func (h *Host) printers() ([]printerResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	var drivers map[string]string
-	if h.c.Drivers != nil {
-		if drivers, err = h.c.Drivers(); err != nil {
-			log.Printf("host: listing printer drivers: %v", err)
-		}
-	}
 	out := make([]printerResult, len(ps))
 	for i, p := range ps {
-		suggest, roll := SuggestReceipt(p.Name, drivers[p.Name])
+		suggest, roll := SuggestReceipt(p.Name, p.Driver)
 		roles := p.Roles
 		if roles == nil {
 			roles = []string{}
 		}
 		out[i] = printerResult{Name: p.Name, Default: p.Default, Receipt: p.Receipt, RollMM: p.RollMM,
-			Roles: roles, Driver: drivers[p.Name], SuggestReceipt: suggest, SuggestRollMM: roll}
+			Roles: roles, Driver: p.Driver, SuggestReceipt: suggest, SuggestRollMM: roll,
+			Label: p.Label, Model: p.Model, Dots: p.Dots, SuggestModel: p.SuggestModel, LabelSettings: p.LabelSettings}
 	}
 	return out, nil
 }

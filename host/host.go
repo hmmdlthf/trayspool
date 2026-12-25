@@ -158,6 +158,7 @@ func (h *Host) start() error {
 		OnStatus:    h.onStatus,
 		AskTimeout:  h.c.AskTimeout,
 		PickTimeout: h.c.PickTimeout,
+		Drivers:     h.c.Drivers,
 		PlainAddr:   h.c.PlainAddr,
 		TLSAddr:     h.c.TLSAddr,
 	}

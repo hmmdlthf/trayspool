@@ -122,10 +122,10 @@ func TestSizeScalesLine(t *testing.T) {
 
 func TestDividerAndSpace(t *testing.T) {
 	p := render(t, doc(receipt.Block{Type: "divider"}))
-	if got := p.Img.Bounds().Dy(); got != 2+16 {
-		t.Errorf("divider height %d, want %d", got, 18)
+	if got := p.Img.Bounds().Dy(); got != 2+2*6+16 {
+		t.Errorf("divider height %d, want %d", got, 30)
 	}
-	lo, hi := blackSpan(p.Img, 0, 2)
+	lo, hi := blackSpan(p.Img, 6, 8)
 	if lo != 16 || hi != rollDots-17 {
 		t.Errorf("divider spans %d..%d", lo, hi)
 	}

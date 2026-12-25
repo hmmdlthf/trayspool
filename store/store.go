@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hmmdlthf/trayspool/models"
 	"github.com/hmmdlthf/trayspool/protocol"
 )
 
@@ -33,16 +34,48 @@ type Site struct {
 	LastUsedAt time.Time `json:"lastUsedAt"`
 }
 
-// ReceiptPrinter marks a printer as a thermal receipt printer with its roll width.
+// ReceiptPrinter marks a printer as a thermal receipt printer with its roll width. Model is an id
+// of the models package, empty for a generic printer; Dots, when set, replaces the model's line
+// width.
 type ReceiptPrinter struct {
 	Name   string `json:"name"`
 	RollMM int    `json:"rollMM"`
+	Model  string `json:"model,omitempty"`
+	Dots   int    `json:"dots,omitempty"`
+}
+
+// Setup is what printing on it needs.
+func (p ReceiptPrinter) Setup() (models.Receipt, error) {
+	return models.ReceiptSetup(p.Model, p.RollMM, p.Dots)
+}
+
+// LabelPrinter marks a printer as a label printer of a model, with how dark and fast it prints
+// and how far its print is moved to line up with the labels.
+type LabelPrinter struct {
+	Name    string  `json:"name"`
+	Model   string  `json:"model"`
+	Density int     `json:"density,omitempty"`
+	Speed   int     `json:"speed,omitempty"`
+	OffsetX float64 `json:"offsetXMM,omitempty"`
+	OffsetY float64 `json:"offsetYMM,omitempty"`
+	Upside  bool    `json:"upsideDown,omitempty"`
+}
+
+// Setup is what printing on it needs.
+func (p LabelPrinter) Setup() (models.Label, error) {
+	l, err := models.LabelModel(p.Model)
+	if err != nil {
+		return models.Label{}, err
+	}
+	l.Density, l.Speed, l.OffsetX, l.OffsetY, l.Upside = p.Density, p.Speed, p.OffsetX, p.OffsetY, p.Upside
+	return l, l.Validate()
 }
 
 type data struct {
 	Sites    map[string]Site           `json:"sites"`
 	Roles    map[string]string         `json:"roles"`
 	Receipts map[string]ReceiptPrinter `json:"receipts"`
+	Labels   map[string]LabelPrinter   `json:"labels,omitempty"`
 }
 
 func newData() data {
@@ -50,6 +83,7 @@ func newData() data {
 		Sites:    map[string]Site{},
 		Roles:    map[string]string{},
 		Receipts: map[string]ReceiptPrinter{},
+		Labels:   map[string]LabelPrinter{},
 	}
 }
 
@@ -63,6 +97,9 @@ func (d data) clone() data {
 	}
 	for k, v := range d.Receipts {
 		c.Receipts[k] = v
+	}
+	for k, v := range d.Labels {
+		c.Labels[k] = v
 	}
 	return c
 }
@@ -268,16 +305,46 @@ func (s *Store) Receipt(printer string) (ReceiptPrinter, bool) {
 	return p, ok
 }
 
-// SetReceipt marks a printer as a thermal receipt printer. It needs a name and a roll of 58 or
-// 80 mm.
+// SetReceipt marks a printer as a thermal receipt printer. It needs a name and a roll its model
+// takes: 58 or 80 mm. It is then no longer a label printer.
 func (s *Store) SetReceipt(p ReceiptPrinter) error {
 	if p.Name == "" {
 		return errors.New("store: receipt printer needs a name")
 	}
-	if p.RollMM != 58 && p.RollMM != 80 {
-		return fmt.Errorf("store: rollMM %d is not 58 or 80", p.RollMM)
+	if _, err := p.Setup(); err != nil {
+		return fmt.Errorf("store: %w", err)
 	}
-	return s.update(func(n *data) { n.Receipts[p.Name] = p })
+	return s.update(func(n *data) {
+		n.Receipts[p.Name] = p
+		delete(n.Labels, p.Name)
+	})
+}
+
+// Label returns the label-printer settings for the named printer.
+func (s *Store) Label(printer string) (LabelPrinter, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.d.Labels[printer]
+	return p, ok
+}
+
+// SetLabel marks a printer as a label printer. It is then no longer a receipt printer.
+func (s *Store) SetLabel(p LabelPrinter) error {
+	if p.Name == "" {
+		return errors.New("store: label printer needs a name")
+	}
+	if _, err := p.Setup(); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+	return s.update(func(n *data) {
+		n.Labels[p.Name] = p
+		delete(n.Receipts, p.Name)
+	})
+}
+
+// UnsetLabel stops treating the named printer as a label printer.
+func (s *Store) UnsetLabel(name string) error {
+	return s.update(func(n *data) { delete(n.Labels, name) })
 }
 
 // UnsetReceipt stops treating the named printer as a receipt printer.

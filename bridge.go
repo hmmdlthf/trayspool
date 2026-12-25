@@ -37,6 +37,11 @@ const (
 //go:embed sample-receipt.json
 var sampleReceipt []byte
 
+// sampleLabel is the label a test print and the preview draw on a label printer.
+//
+//go:embed sample-label.json
+var sampleLabel []byte
+
 // Config is everything a host application supplies.
 type Config struct {
 	DataDir  string // settings.json and jobs/ live here
@@ -47,6 +52,8 @@ type Config struct {
 	Version  string          // reported to connected sites in hello
 	// CertFile and KeyFile enable the wss:// listener when both are set.
 	CertFile, KeyFile string
+	// Drivers gives each printer's driver name, which helps to recognise its model; may be nil.
+	Drivers func() (map[string]string, error)
 	// OnStatus, when set, is called with every job status after it has been sent to the site's
 	// connections. It must not block.
 	OnStatus func(origin string, s protocol.JobStatus)
@@ -107,10 +114,10 @@ func New(c Config) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	disp := &job.Dispatcher{Spooler: c.Spooler, HTML: c.HTML, Store: st, Shaper: shaper, Pick: c.Pick, PickTimeout: c.PickTimeout}
+	disp := &job.Dispatcher{Spooler: c.Spooler, HTML: c.HTML, Store: st, Shaper: shaper, Pick: c.Pick, PickTimeout: c.PickTimeout, Drivers: c.Drivers}
 	// The queue reports through local.Notify and local submits to the queue, so local is made
 	// first and gets its Queue before anything is served.
-	local := &server.Local{Store: st, Printers: disp.Printers, Approver: c.Approver, BridgeVersion: c.Version, AskTimeout: c.AskTimeout}
+	local := &server.Local{Store: st, Printers: disp.Printers, Setup: disp.Setup, Preview: disp.Preview, Approver: c.Approver, BridgeVersion: c.Version, AskTimeout: c.AskTimeout}
 	notify := local.Notify
 	if c.OnStatus != nil {
 		notify = func(origin string, s protocol.JobStatus) {
@@ -150,8 +157,13 @@ func (b *Bridge) Printers() ([]protocol.PrinterInfo, error) { return b.disp.Prin
 func (b *Bridge) Revoke(origin string) { b.local.Revoke(origin) }
 
 // TestPrint prints the sample receipt to the named printer. It skips the site check and the
-// queue. A receipt printer gets ESC/POS; any other printer gets an image.
+// queue. A receipt printer gets ESC/POS, a label printer a sample label; any other printer gets an
+// image.
 func (b *Bridge) TestPrint(ctx context.Context, printer string) error {
+	if _, ok := b.store.Label(printer); ok {
+		return b.disp.Print(ctx, "TraySpool", protocol.Print{Type: protocol.TypePrint, ID: "test-print",
+			Kind: protocol.KindLabel, Printer: protocol.Target{Name: printer}, Data: sampleLabel})
+	}
 	m := protocol.Print{
 		Type:    protocol.TypePrint,
 		ID:      "test-print",
@@ -160,6 +172,20 @@ func (b *Bridge) TestPrint(ctx context.Context, printer string) error {
 		Data:    sampleReceipt,
 	}
 	return b.disp.Print(ctx, "TraySpool", m)
+}
+
+// Setup sets a printer up: its model, roll and roles.
+func (b *Bridge) Setup(p protocol.PrinterSetup) error { return b.disp.Setup(p) }
+
+// Preview draws what a print would look like on paper. Without data it draws the sample.
+func (b *Bridge) Preview(p protocol.Preview) (protocol.PreviewResult, error) {
+	if len(p.Data) == 0 || string(p.Data) == "null" {
+		p.Data = sampleReceipt
+		if p.Kind == protocol.KindLabel {
+			p.Data = sampleLabel
+		}
+	}
+	return b.disp.Preview(p)
 }
 
 // PreviewReceipt draws the sample receipt for a roll of rollMM (58 or 80) and returns it as a

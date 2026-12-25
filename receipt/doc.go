@@ -4,18 +4,23 @@ package receipt
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
 // Limits on what a document may ask for, so a website cannot make the bridge do unbounded work.
 const (
-	MaxBlocks     = 500     // blocks per document
+	MaxBlocks     = 2000    // blocks per document
 	MaxTextChars  = 2000    // characters (runes) in one text block or one column
 	MaxSpaceLines = 50      // lines of one space block
 	MaxBarHeight  = 400     // barcode height in dots
 	MaxCopies     = 100     // copies of the document
 	MaxImageBytes = 4 << 20 // bytes of one image block, after base64 decoding
 )
+
+// Symbologies are the barcodes that can be drawn.
+var Symbologies = []string{"code128", "ean13", "ean8", "upca"}
 
 // Doc is a receipt: a roll width, a margin and a list of blocks.
 type Doc struct {
@@ -29,7 +34,7 @@ type Doc struct {
 
 // Block is one element of a receipt. Which fields apply depends on Type.
 // Size is 1-3, a multiple of the base 24-dot line. Lines is for space.
-// Image is a PNG (base64 in JSON). Symbology is code128 or ean13.
+// Image is a PNG (base64 in JSON). Symbology is one of Symbologies.
 type Block struct {
 	Type      string   `json:"type"`
 	Text      string   `json:"text"`
@@ -42,6 +47,11 @@ type Block struct {
 	Value     string   `json:"value"`
 	Symbology string   `json:"symbology"`
 	Height    int      `json:"height"`
+	Invert    bool     `json:"invert"` // text and row: white on black
+	Strike    bool     `json:"strike"` // text and row: crossed out
+
+	MaxWidthMM  float64 `json:"maxWidthMM"`  // image: scaled down to fit, 0 is the roll's width
+	MaxHeightMM float64 `json:"maxHeightMM"` // image: scaled down to fit, 0 is any height
 }
 
 // Column is one cell of a row. Width is a share: widths of a row are proportions.
@@ -163,12 +173,15 @@ func (b *Block) normalize() error {
 		if len(b.Image) == 0 {
 			return fmt.Errorf("image has no data")
 		}
+		if b.MaxWidthMM < 0 || b.MaxHeightMM < 0 {
+			return fmt.Errorf("an image cannot be smaller than 0 mm")
+		}
 		if len(b.Image) > MaxImageBytes {
 			return fmt.Errorf("image of %d bytes is more than %d", len(b.Image), MaxImageBytes)
 		}
 	case "barcode":
-		if b.Symbology != "code128" && b.Symbology != "ean13" {
-			return fmt.Errorf("symbology %q not one of code128, ean13", b.Symbology)
+		if !slices.Contains(Symbologies, b.Symbology) {
+			return fmt.Errorf("symbology %q not one of %s", b.Symbology, strings.Join(Symbologies, ", "))
 		}
 		if b.Value == "" {
 			return fmt.Errorf("barcode has no value")
