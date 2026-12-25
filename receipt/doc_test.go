@@ -105,7 +105,7 @@ func TestParseLimits(t *testing.T) {
 		return strings.Repeat("A", n/3*4)
 	}
 	ok := []struct{ name, json string }{
-		{"500 blocks", blocks(500, `{"type":"divider"}`)},
+		{"2000 blocks", blocks(2000, `{"type":"divider"}`)},
 		{"2000 characters", `{"version":"1","blocks":[{"type":"text","text":"` + text(2000) + `"}]}`},
 		{"2000 characters in a column", `{"version":"1","blocks":[{"type":"row","columns":[{"text":"` + text(2000) + `"}]}]}`},
 		{"50 lines", `{"version":"1","blocks":[{"type":"space","lines":50}]}`},
@@ -121,7 +121,7 @@ func TestParseLimits(t *testing.T) {
 		})
 	}
 	bad := []struct{ name, json, want string }{
-		{"501 blocks", blocks(501, `{"type":"divider"}`), "501 blocks"},
+		{"2001 blocks", blocks(2001, `{"type":"divider"}`), "2001 blocks"},
 		{"2001 characters", `{"version":"1","blocks":[{"type":"divider"},{"type":"text","text":"` + text(2001) + `"}]}`, "block 1:"},
 		{"2001 characters in a column", `{"version":"1","blocks":[{"type":"row","columns":[{"text":"a"},{"text":"` + text(2001) + `"}]}]}`, "block 0: column 1:"},
 		{"51 lines", `{"version":"1","blocks":[{"type":"space","lines":51}]}`, "block 0:"},

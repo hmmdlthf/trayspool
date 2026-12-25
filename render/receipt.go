@@ -119,15 +119,15 @@ func (s *Shaper) RenderDPI(d receipt.Doc, widthDots, dpi int) (Page, error) {
 		var err error
 		switch b.Type {
 		case "text":
-			it = s.layoutText(b, u, margin, inner)
+			it = marked(b, u, margin, inner, s.layoutText(b, u, margin, inner))
 		case "row":
-			it = s.layoutRow(b, u, margin, inner)
+			it = marked(b, u, margin, inner, s.layoutRow(b, u, margin, inner))
 		case "divider":
 			it = layoutDivider(u, margin, inner)
 		case "space":
 			it = layoutItem{h: b.Lines * u.line}
 		case "image":
-			it, err = layoutImage(b, margin, inner)
+			it, err = layoutImage(b, u, margin, inner)
 		case "barcode":
 			it, err = layoutBarcode(b, u, margin, inner)
 		case "qr":
@@ -193,11 +193,36 @@ func alignedX(align string, x0, avail, w int) int {
 
 // drawLines paints lines of text (each lineH tall, its baseline base below its top) into the box
 // at x0, top y, width avail.
-func (s *Shaper) drawLines(dst *image.Gray, lines [][]Run, align string, x0, y, avail, lineH, base int) {
+func (s *Shaper) drawLines(dst *image.Gray, lines [][]Run, align string, x0, y, avail, lineH, base int, strike bool) {
 	for i, l := range lines {
-		x := alignedX(align, x0, avail, Width(l))
+		w := Width(l)
+		x := alignedX(align, x0, avail, w)
 		s.draw(dst, l, x, y+i*lineH+base)
+		if strike && w > 0 {
+			mid := y + i*lineH + base*2/3
+			fillBlack(dst, image.Rect(x, mid, x+w, mid+max(2, lineH/12)))
+		}
 	}
+}
+
+// marked turns a text or row into white on a black bar when the block asks for it.
+func marked(b receipt.Block, u units, margin, inner int, it layoutItem) layoutItem {
+	if !b.Invert || it.h == 0 {
+		return it
+	}
+	draw := it.draw
+	it.draw = func(dst *image.Gray, y int) {
+		draw(dst, y)
+		pad := min(margin, int(u.perMM)) // the bar is a little wider than the text
+		r := image.Rect(margin-pad, y, margin+inner+pad, y+it.h).Intersect(dst.Bounds())
+		for yy := r.Min.Y; yy < r.Max.Y; yy++ {
+			row := dst.Pix[dst.PixOffset(r.Min.X, yy):dst.PixOffset(r.Max.X, yy)]
+			for i := range row {
+				row[i] = 0xff - row[i]
+			}
+		}
+	}
+	return it
 }
 
 func (s *Shaper) layoutText(b receipt.Block, u units, margin, inner int) layoutItem {
@@ -206,7 +231,7 @@ func (s *Shaper) layoutText(b receipt.Block, u units, margin, inner int) layoutI
 	return layoutItem{
 		h: len(lines) * u.line * size,
 		draw: func(dst *image.Gray, y int) {
-			s.drawLines(dst, lines, b.Align, margin, y, inner, u.line*size, u.baseline*size)
+			s.drawLines(dst, lines, b.Align, margin, y, inner, u.line*size, u.baseline*size, b.Strike)
 		},
 	}
 }
@@ -237,7 +262,7 @@ func (s *Shaper) layoutRow(b receipt.Block, u units, margin, inner int) layoutIt
 		h: rows * u.line * size,
 		draw: func(dst *image.Gray, y int) {
 			for _, c := range cells {
-				s.drawLines(dst, c.lines, c.align, c.x, y, c.width, u.line*size, u.baseline*size)
+				s.drawLines(dst, c.lines, c.align, c.x, y, c.width, u.line*size, u.baseline*size, b.Strike)
 			}
 		},
 	}
@@ -260,7 +285,7 @@ func fillBlack(dst *image.Gray, r image.Rectangle) {
 
 // layoutImage scales the picture down to the inner width (never up) and
 // dithers it to black and white.
-func layoutImage(b receipt.Block, margin, inner int) (layoutItem, error) {
+func layoutImage(b receipt.Block, u units, margin, inner int) (layoutItem, error) {
 	src, err := DecodeImage(b.Image)
 	if err != nil {
 		return layoutItem{}, fmt.Errorf("image: %w", err)
@@ -269,9 +294,16 @@ func layoutImage(b receipt.Block, margin, inner int) (layoutItem, error) {
 	if w == 0 || h == 0 {
 		return layoutItem{}, fmt.Errorf("image is empty")
 	}
-	if w > inner {
-		h = max(1, h*inner/w)
-		w = inner
+	// Scaled down to the roll and to the block's own limits, whichever is smallest.
+	fit := min(1, float64(inner)/float64(w))
+	if b.MaxWidthMM > 0 {
+		fit = min(fit, b.MaxWidthMM*u.perMM/float64(w))
+	}
+	if b.MaxHeightMM > 0 {
+		fit = min(fit, b.MaxHeightMM*u.perMM/float64(h))
+	}
+	if fit < 1 {
+		w, h = max(1, int(math.Round(float64(w)*fit))), max(1, int(math.Round(float64(h)*fit)))
 	}
 	// Flatten onto white (transparent pixels print as paper), scaling.
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))

@@ -75,8 +75,9 @@ type Hello struct {
 }
 
 // Features are the additions to version 1 of the protocol that this package has: "models" is
-// models.list and printer.setup, "labels" is the label print kind, "preview" is preview.
-var Features = []string{"models", "labels", "preview"}
+// models.list and printer.setup, "labels" is the label print kind, "preview" is preview,
+// "styles" are invert and strike and the size limits of an image.
+var Features = []string{"models", "labels", "preview", "styles"}
 
 // PrintersList asks for the printer list.
 type PrintersList struct {

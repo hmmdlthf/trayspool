@@ -171,7 +171,7 @@ func (s *Shaper) labelBlock(b label.Block, base, shrink float64, x0, inner int, 
 		lineH, baseline := (px*6+4)/5, px*9/10
 		it.h = lineH * len(lines)
 		it.draw = func(dst *image.Gray, y, _ int) {
-			s.drawLines(dst, lines, b.Align, x0, y, inner, lineH, baseline)
+			s.drawLines(dst, lines, b.Align, x0, y, inner, lineH, baseline, false)
 		}
 	case "barcode":
 		var code barcode.Barcode

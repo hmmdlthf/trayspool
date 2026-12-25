@@ -11,7 +11,7 @@ import (
 
 // Limits on what a document may ask for, so a website cannot make the bridge do unbounded work.
 const (
-	MaxBlocks     = 500     // blocks per document
+	MaxBlocks     = 2000    // blocks per document
 	MaxTextChars  = 2000    // characters (runes) in one text block or one column
 	MaxSpaceLines = 50      // lines of one space block
 	MaxBarHeight  = 400     // barcode height in dots
@@ -47,6 +47,11 @@ type Block struct {
 	Value     string   `json:"value"`
 	Symbology string   `json:"symbology"`
 	Height    int      `json:"height"`
+	Invert    bool     `json:"invert"` // text and row: white on black
+	Strike    bool     `json:"strike"` // text and row: crossed out
+
+	MaxWidthMM  float64 `json:"maxWidthMM"`  // image: scaled down to fit, 0 is the roll's width
+	MaxHeightMM float64 `json:"maxHeightMM"` // image: scaled down to fit, 0 is any height
 }
 
 // Column is one cell of a row. Width is a share: widths of a row are proportions.
@@ -167,6 +172,9 @@ func (b *Block) normalize() error {
 	case "image":
 		if len(b.Image) == 0 {
 			return fmt.Errorf("image has no data")
+		}
+		if b.MaxWidthMM < 0 || b.MaxHeightMM < 0 {
+			return fmt.Errorf("an image cannot be smaller than 0 mm")
 		}
 		if len(b.Image) > MaxImageBytes {
 			return fmt.Errorf("image of %d bytes is more than %d", len(b.Image), MaxImageBytes)

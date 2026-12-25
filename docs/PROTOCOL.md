@@ -67,12 +67,12 @@ keep a PDF or image under about 7 MB.
 The first message after the connection opens.
 
 ```json
-{"type": "hello", "version": "1", "bridge": "0.1.0", "features": ["models", "labels", "preview"]}
+{"type": "hello", "version": "1", "bridge": "0.1.0", "features": ["models", "labels", "preview", "styles"]}
 ```
 
 `version` is the protocol version. `bridge` is the app's own version. `features` names what was added
 to version 1 since: `models` ([`models.list`](#modelslist-site-to-bridge) and
-[`printer.setup`](#printersetup-site-to-bridge)), `labels` (the `label` kind) and `preview`. An older
+[`printer.setup`](#printersetup-site-to-bridge)), `labels` (the `label` kind), `preview` and `styles`. An older
 bridge has no `features`; check for one before you use it.
 
 ### `printers.list` (site to bridge)
@@ -342,7 +342,9 @@ Japanese, Korean...) prints as an empty box.
 Text that is wider than the roll wraps onto the next line; it is never cut off.
 
 Blocks. Every block has `type`. `align` is `left` (default), `center` or `right`; `size` is 1, 2 or
-3 (a multiple of the base text height, default 1); `bold` is `true` or `false`.
+3 (a multiple of the base text height, default 1); `bold` is `true` or `false`. A `text` or `row` can
+also have `invert` (white on a black bar) and `strike` (crossed out); a bridge without `styles` in its
+`hello.features` ignores both.
 
 | `type` | Fields | Notes |
 | --- | --- | --- |
@@ -350,7 +352,7 @@ Blocks. Every block has `type`. `align` is `left` (default), `center` or `right`
 | `row` | `columns`: list of `{"text", "width", "align", "bold"}`; `size`, `bold` apply to the row | Columns share the roll in proportion to `width` (default 1 each). Use it for item lines and totals |
 | `divider` | none | a thin line across the roll |
 | `space` | `lines` (default 1) | blank lines |
-| `image` | `image` (base64 PNG, JPEG or GIF), `align` | scaled down to fit, never up; printed in black and white |
+| `image` | `image` (base64 PNG, JPEG or GIF), `align`, `maxWidthMM`, `maxHeightMM` | scaled down to fit the roll and the two limits, never up; printed in black and white |
 | `barcode` | `symbology` (`code128`, `ean13`, `ean8` or `upca`), `value`, `height` in dots of 1/8 mm (default 64) | |
 | `qr` | `value` | |
 | `cut` | none | cut the paper after printing |
@@ -366,7 +368,7 @@ index, counting from 0). Nothing is printed.
 
 | What | Limit |
 | --- | --- |
-| blocks in one document | 500 |
+| blocks in one document | 2,000 |
 | `text` of one block, or of one column | 2,000 characters |
 | `lines` of one `space` block | 50 |
 | `height` of a `barcode` | 400 dots |

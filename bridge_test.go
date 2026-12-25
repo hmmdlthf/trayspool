@@ -587,7 +587,7 @@ func TestModelsSetupPreviewAndLabels(t *testing.T) {
 		}
 	}
 	var hello protocol.Hello
-	if ask("", &hello); len(hello.Features) != 3 {
+	if ask("", &hello); len(hello.Features) != 4 {
 		t.Errorf("features %v", hello.Features)
 	}
 	var ms struct{ Models []models.Model }
