@@ -269,8 +269,9 @@ func (s *Shaper) layoutRow(b receipt.Block, u units, margin, inner int) layoutIt
 }
 
 func layoutDivider(u units, margin, inner int) layoutItem {
-	return layoutItem{h: u.divider, draw: func(dst *image.Gray, y int) {
-		fillBlack(dst, image.Rect(margin, y, margin+inner, y+u.divider))
+	pad := u.line / 4 // so the line does not touch the text above and below it
+	return layoutItem{h: u.divider + 2*pad, draw: func(dst *image.Gray, y int) {
+		fillBlack(dst, image.Rect(margin, y+pad, margin+inner, y+pad+u.divider))
 	}}
 }
 
