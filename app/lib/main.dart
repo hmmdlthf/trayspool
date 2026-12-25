@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import 'app.dart';
 import 'args.dart';
 import 'core/core.dart';
-import 'core/ffi_core.dart';
 import 'html_render.dart';
 import 'paths.dart';
 import 'tray.dart';
